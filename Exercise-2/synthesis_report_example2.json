@@ -1,0 +1,34 @@
+{
+  "summary": "EV market shows strong growth (14M sales, battery costs down) but internal supply chain risks remain. Revenue growth of 42% aligns with market trend.",
+  "claims": [
+    {
+      "claim": "EU Battery Regulation (2023/1542) mandates 70% lithium recovery rate by 2030.",
+      "source_url": "https://eur-lex.europa.eu/eli/reg/2023/1542",
+      "document_name": "EU Battery Regulation 2023/1542",
+      "page_number": null,
+      "confidence": 0.95
+    },
+    {
+      "claim": "Lithium spot price averaged $15,200/tonne in H1 2024, down 42% YoY.",
+      "source_url": "https://www.benchmarkminerals.com/lithium-price-assessment/",
+      "document_name": "Benchmark Lithium Price Assessment H1 2024",
+      "page_number": null,
+      "confidence": 0.89
+    },
+    {
+      "claim": "Internal risk memo flags lithium refinery concentration: 65% of processing in China.",
+      "source_url": "file://documents/Risk_Memo_Lithium_2024.pdf",
+      "document_name": "Risk_Memo_Lithium_2024.pdf",
+      "page_number": 3,
+      "confidence": 0.91
+    },
+    {
+      "claim": "Procurement secured 2-year fixed-price lithium contract at $18,500/tonne through 2026.",
+      "source_url": "file://documents/Procurement_Contracts_2024.xlsx",
+      "document_name": "Procurement_Contracts_2024.xlsx",
+      "page_number": 2,
+      "confidence": 0.93
+    }
+  ],
+  "methodology": "Parallel web search + document analysis; synthesis preserved all source metadata."
+}

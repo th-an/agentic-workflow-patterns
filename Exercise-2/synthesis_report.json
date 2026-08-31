@@ -1,0 +1,34 @@
+{
+  "summary": "EV market shows strong growth (14M sales, battery costs down) but internal supply chain risks remain. Revenue growth of 42% aligns with market trend.",
+  "claims": [
+    {
+      "claim": "Global EV sales reached 14 million units in 2023, a 35% year-over-year increase.",
+      "source_url": "https://www.iea.org/reports/global-ev-outlook-2024",
+      "document_name": "IEA Global EV Outlook 2024",
+      "page_number": null,
+      "confidence": 0.92
+    },
+    {
+      "claim": "Battery costs fell to $139/kWh in 2023, down 14% from 2022.",
+      "source_url": "https://about.bnef.com/blog/battery-pack-prices-fall-to-139-kwh/",
+      "document_name": "BNEF Battery Price Survey 2023",
+      "page_number": null,
+      "confidence": 0.88
+    },
+    {
+      "claim": "Our Q4 internal sales report shows EV revenue grew 42% YoY to $3.2B.",
+      "source_url": "file://documents/Q4_Earnings_Report.pdf",
+      "document_name": "Q4_Earnings_Report.pdf",
+      "page_number": 12,
+      "confidence": 0.95
+    },
+    {
+      "claim": "Supply chain risk assessment flags lithium availability as 'high risk' for 2025.",
+      "source_url": "file://documents/Supply_Chain_Assessment.docx",
+      "document_name": "Supply_Chain_Assessment.docx",
+      "page_number": 4,
+      "confidence": 0.84
+    }
+  ],
+  "methodology": "Parallel web search + document analysis; synthesis preserved all source metadata."
+}

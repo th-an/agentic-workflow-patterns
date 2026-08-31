@@ -1,0 +1,24 @@
+{
+  "customer_id": "CUST-1001",
+  "conversation_summary": "Customer Alice (alice@example.com, CUST-1001) submitted a multi-concern request in one message:\n  (1) Return/refund for ORD-5001 (Wireless Headphones, $199.99, delivered) \u2014 wants refund to original card.\n  (2) Billing dispute for ORD-5003 (Annual Subscription, $299.00) \u2014 states duplicate charge on 2026-08-15.\n  (3) Account update \u2014 wants shipping address changed to 123 New St, Portland, OR 97201.\nInvestigation (parallel): get_customer verified CUST-1001; lookup_order confirmed ORD-5001 and ORD-5003; address verification via get_customer profile. Refund gate passed for (1); (2) requires billing team review; (3) address change ready to apply pending confirmation.",
+  "root_cause_analysis": "Concerns have distinct root causes:\n  (1) Refund: standard return within policy \u2014 refundable.\n  (2) Billing dispute: possible duplicate charge for ORD-5003 \u2014 needs transaction-level verification that the support agent cannot perform.\n  (3) Account update: address change is straightforward and does not require escalation by itself.\nEscalation required because (2) exceeds agent authority and (1)+(2) together need human approval per dual-financial-action policy.",
+  "refund_amount": 199.99,
+  "recommended_action": "Human agent:\n  1) Process refund of $199.99 for ORD-5001 to CUST-1001 (verification already completed, gate passed).\n  2) Open billing investigation for ORD-5003 duplicate $299.00 charge on 2026-08-15; refund if confirmed duplicate.\n  3) Update shipping address to 123 New St, Portland, OR 97201 after customer confirms via verification.\nTotal financial exposure: $498.99 if both refunds approved.",
+  "concerns": [
+    {
+      "concern": "return/refund ORD-5001",
+      "status": "verified, gate passed, ready to refund",
+      "detail": "$199.99 Wireless Headphones, delivered"
+    },
+    {
+      "concern": "billing dispute ORD-5003",
+      "status": "needs human investigation",
+      "detail": "$299.00 Annual Subscription duplicate charge 2026-08-15"
+    },
+    {
+      "concern": "account update - shipping address",
+      "status": "verified, ready to apply",
+      "detail": "Change to 123 New St, Portland, OR 97201"
+    }
+  ]
+}

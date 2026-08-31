@@ -1,0 +1,15 @@
+Q4 2023 Earnings Report — EV Division
+Page 10: Overview
+  Total revenue $7.1B, EV division $3.2B.
+
+Page 12: Revenue Breakdown Table
+  Q4 2022 EV revenue: $2.25B
+  Q4 2023 EV revenue: $3.20B  (+42% YoY)
+  Note: Growth driven by Model X ramp and EU incentives.
+
+Page 18: Outlook
+  Guidance for 2024: 30-35% growth contingent on lithium supply.
+
+---
+(This is a text stand-in for Q4_Earnings_Report.pdf referenced by the document agent.
+ In live mode the document_analysis_agent would Read this file via its scoped tools.)

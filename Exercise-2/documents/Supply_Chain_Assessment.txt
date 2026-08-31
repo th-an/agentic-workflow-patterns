@@ -1,0 +1,15 @@
+Supply Chain Risk Assessment — FY2024
+Page 1: Executive Summary
+  Overall risk: MEDIUM-HIGH
+
+Page 4: Risk Matrix
+  | Component | Risk Level | Driver |
+  | Lithium   | HIGH       | Spot price volatility, 2025 projected shortage |
+  | Cobalt    | MEDIUM     | DRC concentration |
+  | Semiconductors | LOW | Normalized after 2023 |
+
+Page 7: Mitigation
+  Long-term contracts for lithium recommended.
+
+---
+(Text stand-in for Supply_Chain_Assessment.docx referenced by the document agent.)
