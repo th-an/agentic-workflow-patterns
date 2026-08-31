@@ -295,9 +295,11 @@ If any check fails → `✗ FAIL: Handoff omitted at least one concern — poor 
 
 ---
 
-## 6. SDK Hooks — Full Surface Below Workflow Enforcement and Handoff
+## 6. SDK Hooks — Deterministic, Programmatic Control (Full Surface)
 
-`Exercise-3/hooks.py:1-211` is the reference. Exam only tests hooks listed under this category.
+> **Principle:** SDK hooks provide **deterministic, programmatic control** over agent actions, subagent lifecycles, and tool execution — replacing probabilistic prompt guidance with code-level guarantees.
+
+`Exercise-3/hooks.py:1-211` is the reference. Exam only tests hooks listed under Workflow Enforcement and Handoff.
 
 | Hook | File & lines | Role | Can block? | Exam trap |
 |---|---|---|---|---|
@@ -314,6 +316,77 @@ Configs:
 *   `Exercise-3/hooks.py:138-164` (`SUBAGENT_HOOKS_EXAMPLE`) — billing cap vs support agent examples
 
 Simulated in `Exercise-3/agent.py:40-46,50-64` (`dispatch_tool`) and lifecycle events at `agent.py:93,205-206,132,277`.
+
+### 6.1 Pattern 1 — Financial Guardrails & Spawning Gates (`PreToolUse`)
+
+**Scenario:** In an automated e-commerce or customer support pipeline, an agent can initiate refunds or delegate complex tasks to subagents.
+
+**Hook Mechanism:** A `PreToolUse` hook intercepts tool execution **before** it runs (`hooks.py:82-108`, `gate.py:145-165`).
+
+**Real-World Application:**
+
+*   **Refund Limits:** Inspects `tool_input.amount`; if `> $500`, hook automatically rewrites the payload or returns `{"decision":"block","reason":"Refund exceeds $500 — requires human supervisor approval."}` — see subagent-scoped billing cap at `hooks.py:138-164` (`billing_cap.py` example: `if amount > 500 → block`). This enforces the same deterministic 0% failure principle as the prerequisite gate (`gate.py:65-95`: `BLOCKED_BY_PREREQUISITE_GATE`) but on amount threshold rather than verification.
+*   **Spawning Protection:** Validates permission **before** allowing the coordinator to invoke the `Agent`/`Task` spawning tool (`hooks.py:92-101`: `if tool_name in ("Agent","Task") → check subagent_type/prompt → block if stripped metadata or unauthorized`). Prevents runaway agent creation or unauthorized delegation. **Critical distinction:** `SubagentStart` (`hooks.py:46-55`) is observational only — it **cannot** block spawning; only `PreToolUse` on `Agent`/`Task` can.
+
+```python
+# Minimal PreToolUse billing guardrail (complements gate.py:145-165)
+def handle_pre_tool_use(payload):
+    if payload["tool_name"] == "process_refund" and payload["tool_input"]["amount"] > 500:
+        return {"decision": "block", "reason": "Refund $500+ requires supervisor approval."}
+    if payload["tool_name"] in ("Agent","Task"):
+        # spawning gate
+        if not is_authorized(payload["tool_input"].get("subagent_type")):
+            return {"decision": "block", "reason": "Unauthorized delegation."}
+    return {"decision": "allow"}
+```
+
+### 6.2 Pattern 2 — Data Scrubbing & Output Reshaping (`PostToolUse`)
+
+**Scenario:** An internal database query or web research subagent returns sensitive customer data (PII/HIPAA) or raw payloads that bloat the context window.
+
+**Hook Mechanism:** A `PostToolUse` hook intercepts the raw output via `updatedToolOutput` **before** it is appended to message history (`hooks.py:111-126`).
+
+**Real-World Application:**
+
+*   **PII Sanitization:** Masks Social Security numbers, phone numbers, or credentials from database queries before Claude processes them — e.g., `re.sub(r"\d{3}-\d{2}-\d{4}", "***-**-****", tool_output)` then `return {"updatedToolOutput": sanitized}`. `hooks.py:118-126` shows the `PostToolUse` observation point where `updatedToolOutput` would be returned.
+*   **Coordinator View Reshaping:** Condenses or normalizes raw tool/subagent returns into structured metadata formats (e.g., Exercise-2 `Finding` → `Exercise-3/handoff.py:25-34` `HandoffSummary`), ensuring downstream synthesis agents receive clean attributions without cluttering memory. `hooks.py:119-123` (`tool_name in ("Agent","Task") → updatedToolOutput`) is the exact transform point; `agent.py:50-64` simulates `handle_post_tool_use` after each tool.
+
+```python
+# Minimal PostToolUse PII scrubber
+def handle_post_tool_use(payload):
+    if payload["tool_name"] == "Agent":
+        sanitized = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "***-**-****", payload["tool_output"])
+        return {"updatedToolOutput": sanitized}  # coordinator sees masked version
+    return {}
+```
+
+> **Exam rule:** `PostToolUse` is the **only** hook that can transform the coordinator's view of a subagent via `updatedToolOutput` — `SubagentStop` cannot transform, only block.
+
+### 6.3 Pattern 3 — Quality Assurance & Handoff Validation (`SubagentStop`)
+
+**Scenario:** A research coordinator delegates a topic analysis to a specialized subagent, but the subagent returns incomplete findings or missing source metadata (Exercise-2 attribution failure: `TEST_LOGS.md:118-126`).
+
+**Hook Mechanism:** A `SubagentStop` hook intercepts completion with `{"decision":"block","reason":…}` to prevent premature termination (`hooks.py:58-79`).
+
+**Real-World Application:**
+
+*   **Deterministic Validation:** Programmatically checks that required fields exist in the handoff payload before allowing completion — e.g., `source_url`, `citation keys`, `HandoffSummary.is_complete()` at `handoff.py:36-55` (5 fields), or `gate.py:45-46` verification state. `hooks.py:65-77` implements `customer_id`/`recommended_action` check; `agent.py:167-172,273` tests blocking.
+*   **Automatic Refinement:** If validation fails, hook **rejects** the stop request and sends the subagent back into its loop with specific `reason` context to fix gaps before handing control back to the coordinator — e.g., `return {"decision":"block","reason":"Handoff missing required fields (customer_id, recommended_action). Please complete all 5 fields before finishing."}` at `hooks.py:75`.
+
+```python
+# Minimal SubagentStop handoff validator (as in hooks.py:58-79)
+def handle_subagent_stop(payload):
+    data = payload.get("output") or {}
+    if isinstance(data, dict) and "customer_id" in data:
+        if not data.get("customer_id") or not data.get("recommended_action"):
+            return {"decision": "block",
+                    "reason": "Handoff missing required fields — complete all 5 fields before finishing."}
+    return {"decision": "allow"}
+```
+
+Subagent re-enters loop with `reason` injected as context, fixes the payload, and re-attempts `SubagentStop` — deterministic QA without prompt reliance. For **output transformation** (vs. gating), use `PostToolUse` on `Agent` with `updatedToolOutput`.
+
+> **Want to see more?** Each pattern has a runnable stub in `Exercise-3/hooks.py:46-126` and is exercised in `Exercise-3/agent.py:72-278`. Extend `handle_pre_tool_use` with the `$500` check above or `handle_subagent_stop` with the `is_complete()` call for a production-ready guardrail.
 
 ---
 

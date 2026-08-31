@@ -109,7 +109,9 @@ concerns[]           handoff.py:33,143  [{"concern","status","detail"}] ×3
 
 ---
 
-## 6) SDK Hooks — Full surface below Workflow Enforcement & Handoff
+## 6) SDK Hooks — Deterministic programmatic control
+
+> SDK hooks provide deterministic, programmatic control over agent actions, subagent lifecycles, and tool execution.
 
 | Hook | Pointer | Role & exam trap |
 |---|---|---|
@@ -122,6 +124,28 @@ concerns[]           handoff.py:33,143  [{"concern","status","detail"}] ×3
 | Unified config | `Exercise-3/hooks.py:199-211` | `UNIFIED_HOOKS_CONFIG` — canonical `ClaudeCodeOptions(hooks=…)` shape |
 | SDK hooks example | `Exercise-3/gate.py:109-142` | `SDK_HOOKS_EXAMPLE` |
 | SubagentStop hook simulation (handoff) | `Exercise-3/agent.py:273-277` | validates unified handoff before allow |
+
+### 6a) Pattern 1 — Financial Guardrails & Spawning Gates (PreToolUse)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| Refund limits $500+ | `Exercise-3/hooks.py:138-164` + `WORKFLOW_ENFORCEMENT.md:6.1` | `billing_cap.py` — `if amount>500 → block → supervisor` |
+| Spawning protection | `Exercise-3/hooks.py:92-101` | `Agent/Task` matcher — block unauthorized delegation |
+| Exam gate vs amount gate | `Exercise-3/gate.py:65-95` vs `WORKFLOW_ENFORCEMENT.md:6.1` | Same `PreToolUse` mechanism, different predicate |
+
+### 6b) Pattern 2 — Data Scrubbing & Output Reshaping (PostToolUse)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| PII sanitization | `Exercise-3/hooks.py:111-126` + `WORKFLOW_ENFORCEMENT.md:6.2` | `updatedToolOutput` masks SSN/phone before history |
+| Coordinator view reshaping | `Exercise-3/hooks.py:119-123` + `Exercise-3/handoff.py:25-34` | Raw → structured `HandoffSummary` / `Finding` |
+
+### 6c) Pattern 3 — Quality Assurance & Handoff Validation (SubagentStop)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| Deterministic validation | `Exercise-3/hooks.py:58-79` + `Exercise-3/handoff.py:36-55` | `is_complete()` — 5 fields, `decision:block` if missing |
+| Automatic refinement | `Exercise-3/hooks.py:75` + `WORKFLOW_ENFORCEMENT.md:6.3` | `reason` sends subagent back to fix gaps |
 
 ---
 

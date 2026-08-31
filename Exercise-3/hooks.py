@@ -1,5 +1,8 @@
 """
-SDK Hooks — All components below Workflow Enforcement and Handoff
+SDK Hooks — Deterministic, programmatic control over agent actions, subagent lifecycles, and tool execution.
+
+SDK hooks provide deterministic, programmatic control over agent actions, subagent lifecycles,
+and tool execution — replacing probabilistic prompt guidance with code-level guarantees.
 
 Covers the full Claude Agent SDK hook surface the exam expects under this category:
 
@@ -7,6 +10,26 @@ Covers the full Claude Agent SDK hook surface the exam expects under this catego
   SubagentStart / SubagentStop — lifecycle hooks for subagent management
   Subagent-scoped hooks      — per-agent Pre/PostToolUse in AgentDefinition frontmatter
   Stop → SubagentStop auto-conversion — Stop hooks in subagent frontmatter become SubagentStop at runtime
+
+Three real-world patterns (see WORKFLOW_ENFORCEMENT.md §6 for deep dive):
+
+  1. Financial Guardrails & Spawning Gates (PreToolUse)
+     • Scenario: e-commerce / support pipeline — agent can refund or delegate to subagents.
+     • Mechanism: PreToolUse intercepts tool execution before it runs.
+     • Real-world: Refund Limits — inspect amount; if >$500 → block/rewrite to require supervisor;
+                  Spawning Protection — validate permission before allowing Agent/Task tool.
+
+  2. Data Scrubbing & Output Reshaping (PostToolUse)
+     • Scenario: DB/web subagent returns PII/HIPAA or raw payload bloating context window.
+     • Mechanism: PostToolUse intercepts raw output via updatedToolOutput before history append.
+     • Real-world: PII Sanitization — mask SSN/phone/credentials;
+                  Coordinator View Reshaping — condense raw returns into structured metadata.
+
+  3. Quality Assurance & Handoff Validation (SubagentStop)
+     • Scenario: coordinator delegates research — subagent returns incomplete findings / missing metadata.
+     • Mechanism: SubagentStop intercepts completion (decision:block + reason) to prevent premature termination.
+     • Real-world: Deterministic Validation — check required fields (source_url, JSON schema keys) exist;
+                  Automatic Refinement — reject + send back with error context to fix gaps.
 
 Role summary (exam traps):
   SubagentStart — observational only (receives type+id, can log/inject context, CANNOT block/modify spawning)
@@ -57,7 +80,17 @@ def handle_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
 
 def handle_subagent_stop(payload: dict[str, Any]) -> dict[str, Any]:
     """
-    SubagentStop hook — can gate completion.
+    SubagentStop hook — Quality Assurance & Handoff Validation (Pattern 3).
+
+    Hook Mechanism: intercepts completion (decision:block + reason) to prevent premature termination.
+    Scenario: research coordinator delegates topic analysis — subagent returns incomplete findings / missing metadata.
+
+    Real-World:
+      Deterministic Validation — programmatically checks required fields (source URLs, citation keys,
+        JSON schema keys / 5 handoff fields) exist before allowing completion.
+      Automatic Refinement — if validation fails, rejects stop request and sends subagent back into
+        loop with specific error context to fix gaps before handing control to coordinator.
+
     Receives: {"subagent_id": "...", "final_message": "...", "output": ...}
     Return {"decision":"block","reason":"..."} to send subagent back to keep working.
     Does NOT transform output — that is PostToolUse on Agent tool.
@@ -81,10 +114,16 @@ def handle_subagent_stop(payload: dict[str, Any]) -> dict[str, Any]:
 
 def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     """
-    PreToolUse hook — can deny or rewrite invocation.
+    PreToolUse hook — Financial Guardrails & Spawning Gates (Pattern 1).
+
+    Hook Mechanism: intercepts tool execution BEFORE it runs — can deny or rewrite invocation.
+    Scenario: e-commerce / support pipeline where agent can initiate refunds or delegate to subagents.
+
     Two distinct uses:
-      (a) Gate on business tools (process_refund) — deny if unverified
-      (b) Gate on Agent/Task tool itself — enforce spawning rules (rate limits, required context)
+      (a) Gate on business tools (process_refund) — deny if unverified; Refund Limits — if amount >$500
+          rewrite payload or block to require human supervisor approval.
+      (b) Gate on Agent/Task tool itself — Spawning Protection — validate permission before allowing
+          coordinator to invoke Agent/Task, preventing runaway creation or unauthorized delegation.
     """
     tool_name = payload.get("tool_name") or payload.get("tool") or ""
     tool_input = payload.get("tool_input") or payload.get("input") or {}
@@ -110,10 +149,19 @@ def handle_pre_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
 
 def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     """
-    PostToolUse hook — can replace what the coordinator sees.
+    PostToolUse hook — Data Scrubbing & Output Reshaping (Pattern 2).
+
+    Hook Mechanism: intercepts raw output via updatedToolOutput BEFORE it is appended to message history.
+    Scenario: DB query or web research subagent returns sensitive PII/HIPAA or raw payloads that bloat context.
+
+    Real-World:
+      PII Sanitization — masks SSN, phone, credentials from DB queries before Claude processes them.
+      Coordinator View Reshaping — condenses/normalizes raw tool/subagent returns into structured metadata
+        (e.g., Finding {claim, source_url, page_number}) so downstream synthesis gets clean attribution
+        without cluttering memory.
+
     Receives: {"tool_name": "...", "tool_input": ..., "tool_output": ...}
     Return {"updatedToolOutput": "..."} to replace the tool result before the model reads it.
-    Use case: redact PII, reshape output, or transform subagent result for coordinator.
     """
     tool_name = payload.get("tool_name") or payload.get("tool") or ""
     # Example: redact sensitive data from Agent tool result before coordinator sees it

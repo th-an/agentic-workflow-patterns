@@ -157,7 +157,9 @@ Wrong flows: sequential conversations, or handling only first concern.
 
 ---
 
-## SDK hooks coverage (all components below Workflow Enforcement and Handoff)
+## SDK hooks — Deterministic programmatic control
+
+> SDK hooks provide **deterministic, programmatic control** over agent actions, subagent lifecycles, and tool execution.
 
 `hooks.py` documents the full surface with handlers:
 
@@ -171,6 +173,34 @@ Wrong flows: sequential conversations, or handling only first concern.
 | `Stop` → `SubagentStop` auto-conversion | `Stop` hooks in subagent frontmatter are auto-converted to `SubagentStop` at runtime — subagent owns its cleanup/validation | No coordinator wiring needed |
 
 Reference configs: `hooks.py:UNIFIED_HOOKS_CONFIG`, `gate.py:SDK_HOOKS_EXAMPLE`, `hooks.py:SUBAGENT_HOOKS_EXAMPLE`.
+
+### Learning: 3 real-world hook patterns
+
+**1. Financial Guardrails & Spawning Gates (`PreToolUse`) — `hooks.py:82-108`, `gate.py:145-165`**
+
+*Scenario:* E-commerce/support pipeline where agent can refund or delegate to subagents.
+*Mechanism:* `PreToolUse` intercepts **before** execution.
+*Applications:*
+- **Refund Limits:** Inspect `amount`; if `> $500` → `{"decision":"block","reason":"Requires supervisor"}` or rewrite payload — extends the prerequisite gate (`gate.py:65-95`) to amount thresholds; see subagent-scoped billing cap `hooks.py:138-164`.
+- **Spawning Protection:** Validate permission before `Agent`/`Task` spawning — prevents runaway creation or unauthorized delegation (`hooks.py:92-101`). Only `PreToolUse` can block spawn; `SubagentStart` is observational only.
+
+**2. Data Scrubbing & Output Reshaping (`PostToolUse`) — `hooks.py:111-126`**
+
+*Scenario:* DB/web subagent returns PII/HIPAA or raw payload bloating context window.
+*Mechanism:* `PostToolUse` intercepts via `updatedToolOutput` before history append.
+*Applications:*
+- **PII Sanitization:** Mask SSN/phone/credentials before Claude sees them (`updatedToolOutput` with redacted text).
+- **Coordinator View Reshaping:** Condense raw returns into structured metadata (e.g., `HandoffSummary` `handoff.py:25-34`), keeping downstream synthesis clean.
+
+**3. Quality Assurance & Handoff Validation (`SubagentStop`) — `hooks.py:58-79`, `handoff.py:36-55`**
+
+*Scenario:* Coordinator delegates research; subagent returns incomplete findings/missing metadata.
+*Mechanism:* `SubagentStop` intercepts completion (`decision:block + reason`) — deterministic `is_complete()` validation.
+*Applications:*
+- **Deterministic Validation:** Check required fields (source URLs, 5 handoff fields) exist before allowing completion.
+- **Automatic Refinement:** Reject + send subagent back with `reason` context to fix gaps before returning to coordinator — no prompt dependency.
+
+See `WORKFLOW_ENFORCEMENT.md:6.1-6.3` for minimal Python implementations of a billing guardrail and handoff validator.
 
 ---
 
