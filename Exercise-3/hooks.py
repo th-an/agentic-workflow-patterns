@@ -151,17 +151,33 @@ def handle_post_tool_use(payload: dict[str, Any]) -> dict[str, Any]:
     """
     PostToolUse hook — Data Scrubbing & Output Reshaping (Pattern 2).
 
+    A PostToolUse hook intercepts and mutates tool execution results BEFORE they are returned
+    to the coordinator via the updatedToolOutput field. When applied to the Agent or Task
+    spawning tool, it reshapes the subagent's returned payload into the coordinator's message history.
+
     Hook Mechanism: intercepts raw output via updatedToolOutput BEFORE it is appended to message history.
-    Scenario: DB query or web research subagent returns sensitive PII/HIPAA or raw payloads that bloat context.
-
-    Real-World:
-      PII Sanitization — masks SSN, phone, credentials from DB queries before Claude processes them.
-      Coordinator View Reshaping — condenses/normalizes raw tool/subagent returns into structured metadata
-        (e.g., Finding {claim, source_url, page_number}) so downstream synthesis gets clean attribution
-        without cluttering memory.
-
     Receives: {"tool_name": "...", "tool_input": ..., "tool_output": ...}
     Return {"updatedToolOutput": "..."} to replace the tool result before the model reads it.
+    Only hook that can transform coordinator view — SubagentStop can only block.
+
+    All Core Use Cases:
+      1. Metadata & Citation Structuring — enforces provenance fields (source_url, page_number, timestamps)
+         on raw subagent returns to prevent downstream synthesis attribution failures.
+      2. Context Window Optimization & Summarization — truncates/summarizes verbose payloads before
+         cluttering coordinator's limited token budget.
+      3. Sensitive Data Scrubbing & Compliance (PII/HIPAA) — sanitizes DB/search/API results by
+         masking PII/credentials programmatically (GDPR/HIPAA).
+      4. Schema Normalization — transforms unstructured text / varying dict shapes into strict unified
+         JSON schema expected by coordinator (e.g., HandoffSummary, Finding).
+      5. Telemetry & Error Extraction — parses raw outputs to inject latency / metrics / clean error codes
+         without changing core model prompts.
+
+    Real-World Examples (see WORKFLOW_ENFORCEMENT.md §6.2 for deep dive):
+      • PII Sanitization — masks SSN/phone/credentials (regex → [REDACTED_PII]) before Claude processes.
+      • Coordinator View Reshaping — condenses raw tool/subagent returns into structured metadata
+        (Finding {claim, source_url, page_number}) so synthesis gets clean attribution.
+      • Context Pruning — extracts semantic highlights from multi-MB PDFs, 50k→1.5k tokens.
+      • And: metadata envelope + schema normalization + telemetry injection.
     """
     tool_name = payload.get("tool_name") or payload.get("tool") or ""
     # Example: redact sensitive data from Agent tool result before coordinator sees it

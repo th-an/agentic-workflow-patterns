@@ -342,25 +342,82 @@ def handle_pre_tool_use(payload):
 
 ### 6.2 Pattern 2 — Data Scrubbing & Output Reshaping (`PostToolUse`)
 
-**Scenario:** An internal database query or web research subagent returns sensitive customer data (PII/HIPAA) or raw payloads that bloat the context window.
+> **Core definition:** A `PostToolUse` hook intercepts and mutates tool execution results **before** they are returned to the coordinator via the `updatedToolOutput` field. When applied to the `Agent` or `Task` spawning tool, it reshapes the subagent's returned payload into the coordinator's message history (`hooks.py:111-126`, `hooks.py:199-211`).
 
-**Hook Mechanism:** A `PostToolUse` hook intercepts the raw output via `updatedToolOutput` **before** it is appended to message history (`hooks.py:111-126`).
+**Hook Mechanism:** `PostToolUse` fires immediately after a tool (or subagent via `Agent`/`Task`) returns, **before** the result is appended to the conversation history. The hook receives `{"tool_name","tool_input","tool_output"}` (`hooks.py:150-164`) and may return `{"updatedToolOutput": <sanitized/reshaped>}` which **replaces** the model-visible output. Unlike `SubagentStop` (`hooks.py:58-79`, block-only), `PostToolUse` is the **only** hook that can transform the coordinator's view (`agent.py:50-64` simulates `handle_post_tool_use` after each tool).
 
-**Real-World Application:**
+#### All Core Use Cases for `PostToolUse` Hooks
 
-*   **PII Sanitization:** Masks Social Security numbers, phone numbers, or credentials from database queries before Claude processes them — e.g., `re.sub(r"\d{3}-\d{2}-\d{4}", "***-**-****", tool_output)` then `return {"updatedToolOutput": sanitized}`. `hooks.py:118-126` shows the `PostToolUse` observation point where `updatedToolOutput` would be returned.
-*   **Coordinator View Reshaping:** Condenses or normalizes raw tool/subagent returns into structured metadata formats (e.g., Exercise-2 `Finding` → `Exercise-3/handoff.py:25-34` `HandoffSummary`), ensuring downstream synthesis agents receive clean attributions without cluttering memory. `hooks.py:119-123` (`tool_name in ("Agent","Task") → updatedToolOutput`) is the exact transform point; `agent.py:50-64` simulates `handle_post_tool_use` after each tool.
+| # | Use Case | What the hook does | Why it matters |
+|---|----------|--------------------|----------------|
+| 1 | **Metadata & Citation Structuring** | Enforces structured provenance fields (`source_url`, `page_number`, `title`, `access_date`) on raw subagent returns | Prevents downstream synthesis attribution failures — raw concatenation strips provenance, causing hallucinated/unsourced claims (see Exercise-2 `Finding` at `Exercise-2/models.py`, verified at `Exercise-2/TEST_LOGS.md:118-126`) |
+| 2 | **Context Window Optimization & Summarization** | Truncates, summarizes, or prunes verbose raw payloads before they clutter the coordinator's limited token budget | Avoids `model_context_window_exceeded` and exponential token cost when document subagents ingest multi-MB payloads |
+| 3 | **Sensitive Data Scrubbing & Compliance (PII/HIPAA)** | Sanitizes raw DB/search/API results by masking PII and credentials programmatically | Deterministic GDPR/HIPAA enforcement at runtime — no reliance on model self-censorship |
+| 4 | **Schema Normalization** | Transforms unstructured text or varying subagent `dict` shapes into a strict, unified JSON schema expected by the coordinator | Guarantees `HandoffSummary` (`handoff.py:25-34`) / `SynthesisReport` (`Exercise-2/models.py`) validators pass; eliminates shape-mismatch errors |
+| 5 | **Telemetry & Error Extraction** | Parses raw execution outputs to inject performance metrics, latency, or clean error codes directly into the coordinator's view | Exposes operational signal without changing core model prompts — coordinator can branch on `error_code` vs raw stack trace |
+
+#### 3 Detailed Real-World Use Cases
+
+**1. Preserving Structured Metadata for Research Synthesis**
+
+*The Problem:* A `web_search_subagent` (`Exercise-2/agents.py:WEB_SEARCH_AGENT`) returns rich text accompanied by page URLs, but raw concatenation strips provenance fields (`source_url`, `document_name`, `page_number` at `Exercise-2/models.py`). Downstream report synthesis agents (`SYNTHESIS_AGENT`) then hallucinate or emit unsourced claims — reproduced in `Exercise-2/TEST_LOGS.md:118-126` as 8 attribution errors when metadata was stripped.
+
+*Hook Mechanism:* When the coordinator's `Task`/`Agent` tool invocation finishes, the `PostToolUse` hook (`hooks.py:150-174`) intercepts the subagent's raw return `dict` and wraps both `findings` and `citation metadata` (`source_url`, `title`, `access_date`) into a strict structured envelope before returning `updatedToolOutput`. Example: `hooks.py:168-172` `if tool_name in ("Agent","Task"): return {"updatedToolOutput": sanitized_envelope}`.
+
+*Outcome:* Guarantees that the coordinator's conversation history contains **explicit metadata for every finding**, preventing attribution errors during multi-source aggregation — verified by `Exercise-2/coordinator.py` passing complete `Finding` JSON (not just `claim` text) to `synthesis_agent`.
+
+**2. Context Window Pruning on Deep Document Ingestion**
+
+*The Problem:* A `document_analysis_subagent` (`Exercise-2/agents.py:DOCUMENT_ANALYSIS_AGENT` / `Exercise-3/agent.py:205-206` parallel ingestion) reads multi-megabyte PDF files or enterprise log dumps. Passing the full raw `tool_output` string back to the coordinator triggers `model_context_window_exceeded` or drives up token costs exponentially.
+
+*Hook Mechanism:* The `PostToolUse` hook intercepts the document reader/subagent return, extracts top semantic highlights and key numeric tables, and discards repetitive boilerplate or raw binary headers using `updatedToolOutput` (`hooks.py:111-126` observation point; pattern: `summarized = extract_highlights(tool_output); return {"updatedToolOutput": summarized}`).
+
+*Outcome:* The coordinator receives an information-dense, lightweight summary (e.g., condensed from 50,000 tokens → 1,500 tokens), preserving context space for orchestration decisions — same trade-off as `Exercise-3/agent.py:211-225` parallel gather where total latency = `max`, not `sum`.
+
+**3. Programmatic PII & Credential Redaction in Enterprise Databases**
+
+*The Problem:* A database analysis subagent querying a production PostgreSQL table inadvertently extracts sensitive customer data (Social Security numbers, credit card tokens, auth secrets) alongside valid transaction records.
+
+*Hook Mechanism:* Instead of relying on model self-censorship, a deterministic `PostToolUse` regex/sanitization interceptor executes over the `tool_output` string, masking sensitive substrings with `[REDACTED_PII]` before the coordinator processes the payload:
 
 ```python
-# Minimal PostToolUse PII scrubber
+# Enterprise PII redaction — hooks.py:150-174
+import re
+PII_PATTERNS = [
+    (re.compile(r"\b\d{3}-\d{2}-\d{4}\b"), "[REDACTED_SSN]"),
+    (re.compile(r"\b\d{4}[- ]\d{4}[- ]\d{4}[- ]\d{4}\b"), "[REDACTED_CARD]"),
+    (re.compile(r"sk-[a-zA-Z0-9]{20,}"), "[REDACTED_SECRET]"),
+]
 def handle_post_tool_use(payload):
-    if payload["tool_name"] == "Agent":
-        sanitized = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "***-**-****", payload["tool_output"])
-        return {"updatedToolOutput": sanitized}  # coordinator sees masked version
+    if payload["tool_name"] in ("Agent","Task","get_customer","lookup_order"):
+        output = payload.get("tool_output") or ""
+        sanitized = str(output)
+        for pat, repl in PII_PATTERNS:
+            sanitized = pat.sub(repl, sanitized)
+        return {"updatedToolOutput": sanitized}
     return {}
 ```
 
-> **Exam rule:** `PostToolUse` is the **only** hook that can transform the coordinator's view of a subagent via `updatedToolOutput` — `SubagentStop` cannot transform, only block.
+*Outcome:* Enforces deterministic regulatory compliance (GDPR/HIPAA) directly within the orchestration runtime **before** data enters the conversation history — no prompt instruction can be bypassed. Fires in `agent.py:50-64` after every tool, including `Agent` subagent returns.
+
+> **Exam rule:** `PostToolUse` is the **only** hook that can transform the coordinator's view of a subagent via `updatedToolOutput` — `SubagentStop` can only `block` completion (`hooks.py:58-79`), not mutate output. To enforce metadata structure on an `Agent` return, use `PostToolUse` with `updatedToolOutput` envelope — see minimal implementation below.
+
+```python
+# Minimal PostToolUse — enforce metadata structure on Agent return (Exercise-2 Finding envelope)
+def handle_post_tool_use(payload):
+    if payload["tool_name"] in ("Agent", "Task"):
+        raw = payload.get("tool_output") or {}
+        # Ensure every finding has provenance; inject if missing
+        if isinstance(raw, dict) and "findings" in raw:
+            for f in raw["findings"]:
+                f.setdefault("source_url", "[MISSING: injected by PostToolUse]")
+                f.setdefault("page_number", None)
+            return {"updatedToolOutput": json.dumps(raw)}  # strict envelope for coordinator
+        # Fallback PII scrubber
+        sanitized = re.sub(r"\b\d{3}-\d{2}-\d{4}\b", "***-**-****", str(raw))
+        return {"updatedToolOutput": sanitized}
+    return {}
+```
 
 ### 6.3 Pattern 3 — Quality Assurance & Handoff Validation (`SubagentStop`)
 

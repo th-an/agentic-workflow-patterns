@@ -184,13 +184,20 @@ Reference configs: `hooks.py:UNIFIED_HOOKS_CONFIG`, `gate.py:SDK_HOOKS_EXAMPLE`,
 - **Refund Limits:** Inspect `amount`; if `> $500` → `{"decision":"block","reason":"Requires supervisor"}` or rewrite payload — extends the prerequisite gate (`gate.py:65-95`) to amount thresholds; see subagent-scoped billing cap `hooks.py:138-164`.
 - **Spawning Protection:** Validate permission before `Agent`/`Task` spawning — prevents runaway creation or unauthorized delegation (`hooks.py:92-101`). Only `PreToolUse` can block spawn; `SubagentStart` is observational only.
 
-**2. Data Scrubbing & Output Reshaping (`PostToolUse`) — `hooks.py:111-126`**
+**2. Data Scrubbing & Output Reshaping (`PostToolUse`) — `hooks.py:111-126` / `hooks.py:150-174`**
 
-*Scenario:* DB/web subagent returns PII/HIPAA or raw payload bloating context window.
-*Mechanism:* `PostToolUse` intercepts via `updatedToolOutput` before history append.
-*Applications:*
-- **PII Sanitization:** Mask SSN/phone/credentials before Claude sees them (`updatedToolOutput` with redacted text).
-- **Coordinator View Reshaping:** Condense raw returns into structured metadata (e.g., `HandoffSummary` `handoff.py:25-34`), keeping downstream synthesis clean.
+> A `PostToolUse` hook intercepts and mutates tool execution results before they are returned to the coordinator via `updatedToolOutput`. When applied to `Agent`/`Task`, it reshapes the subagent's returned payload into the coordinator's history.
+
+*Mechanism:* `PostToolUse` fires after tool/subagent returns, before history append; `return {"updatedToolOutput": ...}` replaces model-visible output. Only hook that can transform coordinator view — `SubagentStop` can only block.
+
+*All Core Use Cases:*
+1. **Metadata & Citation Structuring** — enforce `source_url`/`page_number`/`timestamps` on raw returns to prevent attribution failures (`Exercise-2/models.py` Finding)
+2. **Context Window Optimization & Summarization** — truncate/summarize verbose payloads to save token budget
+3. **Sensitive Data Scrubbing & Compliance (PII/HIPAA)** — sanitize DB/search/API results via masking
+4. **Schema Normalization** — transform unstructured text / varying dict shapes into strict unified JSON (`HandoffSummary` `handoff.py:25-34`)
+5. **Telemetry & Error Extraction** — inject latency/metrics/clean error codes without changing prompts
+
+*Detailed examples:* (1) Preserving metadata for synthesis — wraps findings + citations into strict envelope to avoid hallucinated claims; (2) Context pruning — extracts highlights from multi-MB PDFs (50k→1.5k tokens); (3) PII redaction — regex masks SSNs/cards/secrets as `[REDACTED_PII]` for GDPR/HIPAA before history. See `WORKFLOW_ENFORCEMENT.md:6.2` for full problem→mechanism→outcome.
 
 **3. Quality Assurance & Handoff Validation (`SubagentStop`) — `hooks.py:58-79`, `handoff.py:36-55`**
 

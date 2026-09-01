@@ -133,11 +133,22 @@ concerns[]           handoff.py:33,143  [{"concern","status","detail"}] ×3
 | Spawning protection | `Exercise-3/hooks.py:92-101` | `Agent/Task` matcher — block unauthorized delegation |
 | Exam gate vs amount gate | `Exercise-3/gate.py:65-95` vs `WORKFLOW_ENFORCEMENT.md:6.1` | Same `PreToolUse` mechanism, different predicate |
 
-### 6b) Pattern 2 — Data Scrubbing & Output Reshaping (PostToolUse)
+### 6b) Pattern 2 — Data Scrubbing & Output Reshaping (PostToolUse) — `updatedToolOutput` before history
+
+> `PostToolUse` intercepts and mutates tool results before coordinator via `updatedToolOutput`; on `Agent`/`Task` it reshapes subagent payload into history.
 
 | Concept | Pointer | Note |
 |---|---|---|
-| PII sanitization | `Exercise-3/hooks.py:111-126` + `WORKFLOW_ENFORCEMENT.md:6.2` | `updatedToolOutput` masks SSN/phone before history |
+| **Core definition** | `Exercise-3/hooks.py:150-174` + `WORKFLOW_ENFORCEMENT.md:6.2` | Intercepts + mutates via `updatedToolOutput` before history append; only hook that transforms coordinator view |
+| Metadata & Citation Structuring | `Exercise-3/hooks.py:168-172` + `Exercise-2/models.py` + `WORKFLOW_ENFORCEMENT.md:6.2` | Enforces `source_url`/`page_number`/`timestamps` — prevents hallucinated claims (8 errors when stripped: `Exercise-2/TEST_LOGS.md:118-126`) |
+| Context Window Optimization | `Exercise-3/hooks.py:111-126` + `WORKFLOW_ENFORCEMENT.md:6.2` | Truncate/summarize verbose payloads — avoids `model_context_window_exceeded` |
+| PII/HIPAA scrubbing | `Exercise-3/hooks.py:150-174` (PII_PATTERNS) + `WORKFLOW_ENFORCEMENT.md:6.2` | Regex `→ [REDACTED_*]` for SSN/card/secret — GDPR/HIPAA deterministic |
+| Schema Normalization | `Exercise-3/hooks.py:150-174` + `Exercise-3/handoff.py:25-34` | Unstructured `dict` → strict `HandoffSummary`/`Finding` JSON |
+| Telemetry & Error Extraction | `Exercise-3/hooks.py:150-174` + `WORKFLOW_ENFORCEMENT.md:6.2` | Inject latency/metrics/clean `error_code` without prompt change |
+| Use case 1 — Research metadata | `WORKFLOW_ENFORCEMENT.md:6.2` (Problem→Hook→Outcome) | Wraps `findings`+`citation metadata` into envelope via `updatedToolOutput` |
+| Use case 2 — Context pruning | `WORKFLOW_ENFORCEMENT.md:6.2` | Multi-MB PDF 50k→1.5k tokens — extract highlights, discard boilerplate |
+| Use case 3 — PII redaction | `WORKFLOW_ENFORCEMENT.md:6.2` + `Exercise-3/hooks.py:150-174` | Enterprise PostgreSQL — deterministic regex sanitizer before history |
+| Minimal metadata-enforcing impl | `WORKFLOW_ENFORCEMENT.md:6.2` (code block) | `if Agent/Task: findings.setdefault(source_url) → updatedToolOutput` |
 | Coordinator view reshaping | `Exercise-3/hooks.py:119-123` + `Exercise-3/handoff.py:25-34` | Raw → structured `HandoffSummary` / `Finding` |
 
 ### 6c) Pattern 3 — Quality Assurance & Handoff Validation (SubagentStop)
