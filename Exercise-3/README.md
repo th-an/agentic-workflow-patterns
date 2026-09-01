@@ -174,7 +174,16 @@ Wrong flows: sequential conversations, or handling only first concern.
 
 Reference configs: `hooks.py:UNIFIED_HOOKS_CONFIG`, `gate.py:SDK_HOOKS_EXAMPLE`, `hooks.py:SUBAGENT_HOOKS_EXAMPLE`.
 
-### Learning: 3 real-world hook patterns
+### Learning: 4 deterministic hook patterns (+ SubagentStart = 6 deep use cases)
+
+**0. `SubagentStart` — Strictly Observational, Yet Powerful (`hooks.py:46-55`)**
+
+> `SubagentStart` **cannot** block spawning (requires `PreToolUse` on `Agent`/`Task` at `hooks.py:82-108`), but it logs telemetry and injects `additionalContext` into the subagent's initial window.
+
+*Business (3):* (1) Tenant Compliance — `organization_id` → GDPR/jurisdictional disclaimers (e.g., `restrict to EU sources`); (2) Tier Routing — read `customer tier` from `SessionState` → inject SLAs/entitlements → VIP vs standard routing; (3) Cost-Center Audit — log `parent workflow + persona + dept + timestamp` to Datadog/Snowflake for chargeback.
+*Technical (3):* (1) OTel Span Propagation — child `trace_id`/`span_id` → `traceparent` in `additionalContext` for APM; (2) Ephemeral Sandbox — provision Docker/scratch DB → pass `endpoint+token` just-in-time; (3) Budget/Cache Injection — remaining `token_budget` + `Redis cache_key` via `additionalContext` under hub-and-spoke isolation. See `WORKFLOW_ENFORCEMENT.md:6.3` for Python snippets.
+
+### Learning: 3 core execution patterns (continued)
 
 **1. Financial Guardrails & Spawning Gates (`PreToolUse`) — `hooks.py:82-108`, `gate.py:145-165`**
 
@@ -207,7 +216,7 @@ Reference configs: `hooks.py:UNIFIED_HOOKS_CONFIG`, `gate.py:SDK_HOOKS_EXAMPLE`,
 - **Deterministic Validation:** Check required fields (source URLs, 5 handoff fields) exist before allowing completion.
 - **Automatic Refinement:** Reject + send subagent back with `reason` context to fix gaps before returning to coordinator — no prompt dependency.
 
-See `WORKFLOW_ENFORCEMENT.md:6.1-6.3` for minimal Python implementations of a billing guardrail and handoff validator.
+See `WORKFLOW_ENFORCEMENT.md:6.1-6.4` for minimal Python implementations (billing guardrail, PII `PostToolUse`, OTel `SubagentStart`, handoff validator).
 
 ---
 

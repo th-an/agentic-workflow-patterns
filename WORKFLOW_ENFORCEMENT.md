@@ -419,7 +419,88 @@ def handle_post_tool_use(payload):
     return {}
 ```
 
-### 6.3 Pattern 3 — Quality Assurance & Handoff Validation (`SubagentStop`)
+### 6.3 Pattern 3 — SubagentStart: Strictly Observational, Context Injection & Telemetry (`SubagentStart`)
+
+> **Definition:** A `SubagentStart` hook is **strictly observational** — it **cannot** block an agent from spawning (which requires `PreToolUse` on the `Agent`/`Task` tool at `hooks.py:82-108`), but it allows you to **log telemetry** and **inject `additionalContext`** directly into the subagent's initial context window (`hooks.py:46-55`).
+
+**Hook Mechanism:** `SubagentStart` fires immediately after the coordinator's `Agent`/`Task` tool call spawns a subagent, receiving `{"subagent_type","subagent_id","prompt"}` (`hooks.py:69-74`). It returns `{}` (observe-only) or `{"additionalContext": "..."}` to inject text into the subagent's first turn. It **never** receives `decision:block` — spawning is already committed. To gate spawning, use `PreToolUse` on `Agent`/`Task` (`hooks.py:92-101`).
+
+#### 3 Real-World Business Use Cases
+
+**1. Tenant-Specific Compliance & Regulatory Disclaimers**
+
+*The Scenario:* In a multi-tenant enterprise platform (e.g., healthcare or legal tech), different enterprise clients have distinct jurisdictional and privacy constraints.
+
+*Hook Mechanism:* `SubagentStart` inspects the active `organization_id` (from session / header) and dynamically injects `additionalContext` containing regulatory disclaimers (e.g., `"Client is subject to GDPR Article 28; restrict processing to EU-compliant sources"`) — see injection pattern `hooks.py:54` `return {"additionalContext": ...}`.
+
+*Business Value:* Automatically aligns specialized subagent execution with enterprise compliance policies **without bloating the central coordinator's generic system prompt** — hub-and-spoke isolation preserved (`Exercise-3/agent.py:205-206` spawns `billing_agent` + `support_agent` with distinct injected contexts).
+
+**2. Dynamic Enterprise Knowledge Base & Customer Tier Routing**
+
+*The Scenario:* A customer support agent delegates issue analysis to a `troubleshooting_subagent`, but enterprise VIP clients (`CUST-1001` premium tier `hooks.py:54` example) have dedicated SLAs, custom warranty policies, and premium KB endpoints.
+
+*Hook Mechanism:* `SubagentStart` reads `customer tier` metadata from the session (`gate.py:27-46` `SessionState`) and injects specific enterprise SLA parameters, account-level entitlement rules, and internal policy snippets via `additionalContext` (`hooks.py:46-55`).
+
+*Business Value:* Delivers tier-appropriate, personalized resolution workflows **deterministically**, preventing the agent from giving standard-tier guidance to high-value enterprise accounts.
+
+**3. Departmental Cost-Center Tagging & Audit Trail Logging**
+
+*The Scenario:* In a large organization, multiple departments (Marketing, Legal, Engineering) share a centralized agent platform, requiring exact cost attribution per department.
+
+*Hook Mechanism:* `SubagentStart` logs an immutable audit event to internal financial systems (e.g., Datadog, Snowflake) capturing `parent workflow ID`, `subagent persona`, `originating user/department`, `timestamp` (`hooks.py:52` `print(f"[Hook:SubagentStart] subagent_type=... id=...")` is the telemetry stub; production would `POST /audit`).
+
+*Business Value:* Provides finance and compliance teams with real-time visibility and accurate internal chargeback accounting across all multi-agent workflows (`agent.py:93,205-206` each `handle_subagent_start` call is an auditable edge).
+
+#### 3 Highly Technical Use Cases
+
+**1. Distributed Tracing & OpenTelemetry Span Propagation**
+
+*The Scenario:* Multi-agent workflows execute across distributed microservices, requiring end-to-end distributed tracing across subagent boundaries (`agent.py:175-278` multi-concern fan-out).
+
+*Hook Mechanism:* `SubagentStart` initializes a child `trace_id`/`span_id` linked to the coordinator's active OpenTelemetry parent trace and injects the `traceparent` header into `additionalContext` (`hooks.py:46-55`):
+
+```python
+def handle_subagent_start(payload):
+    parent = get_current_span()  # OTel
+    child = parent.start_child(f"subagent:{payload['subagent_type']}")
+    print(f"[Hook:SubagentStart] trace_id={child.trace_id} id={payload['subagent_id']}")
+    return {"additionalContext": f"traceparent: 00-{child.trace_id}-{child.span_id}-01"}
+```
+
+*Technical Value:* Ensures complete distributed APM visibility across isolated execution contexts **without modifying core agent system prompts**.
+
+**2. Ephemeral Sandbox & Virtual Workspace Provisioning**
+
+*The Scenario:* A code execution or data analysis subagent requires a secure, temporary sandbox container or isolated DB schema for tool execution.
+
+*Hook Mechanism:* `SubagentStart` asynchronously triggers an API call to provision an ephemeral execution environment (e.g., short-lived Docker container or scratch schema) and passes the connection endpoint + temporary session token via `additionalContext`:
+
+```python
+def handle_subagent_start(payload):
+    env = provision_sandbox(subagent_type=payload["subagent_type"])  # → {endpoint, token}
+    return {"additionalContext": f"Sandbox endpoint={env['endpoint']} token={env['token']} (ttl 10m)"}
+```
+
+*Technical Value:* Decouples infrastructure lifecycle management from agent prompt logic, ensuring environments are provisioned **just-in-time** for subagent consumption.
+
+**3. Dynamic Execution Budgets & Ephemeral Cache Key Injection**
+
+*The Scenario:* An orchestrator spawns multiple subagents in parallel (`asyncio.gather` at `agent.py:211-223`), each needing to know remaining global token ceilings or retrieve cached intermediate state from Redis.
+
+*Hook Mechanism:* `SubagentStart` calculates remaining session runtime/token budgets from external state stores and injects dynamic runtime bounds + Redis cache keys into the subagent's `additionalContext` (`hooks.py:54` pattern):
+
+```python
+def handle_subagent_start(payload):
+    budget = redis.get("session:token_budget")  # e.g., 8500 remaining
+    cache_key = f"findings:{payload['subagent_id']}"
+    return {"additionalContext": f"budget_remaining={budget} cache_key={cache_key}"}
+```
+
+*Technical Value:* Provides the subagent with isolated, real-time runtime state and shared caching pointers **without violating context isolation or breaking hub-and-spoke separation** (`gate.py:27` `SessionState` remains coordinator-owned).
+
+> **Trap:** Never rely on `SubagentStart` to block spawning — it cannot. For runaway-agent or unauthorized-delegation prevention, wire `PreToolUse` on `Agent`/`Task` (`hooks.py:92-101`, `gate.py:109-142`). Use `SubagentStart` for `additionalContext` + telemetry only.
+
+### 6.4 Pattern 4 — Quality Assurance & Handoff Validation (`SubagentStop`)
 
 **Scenario:** A research coordinator delegates a topic analysis to a specialized subagent, but the subagent returns incomplete findings or missing source metadata (Exercise-2 attribution failure: `TEST_LOGS.md:118-126`).
 

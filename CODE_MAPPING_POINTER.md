@@ -151,7 +151,21 @@ concerns[]           handoff.py:33,143  [{"concern","status","detail"}] ×3
 | Minimal metadata-enforcing impl | `WORKFLOW_ENFORCEMENT.md:6.2` (code block) | `if Agent/Task: findings.setdefault(source_url) → updatedToolOutput` |
 | Coordinator view reshaping | `Exercise-3/hooks.py:119-123` + `Exercise-3/handoff.py:25-34` | Raw → structured `HandoffSummary` / `Finding` |
 
-### 6c) Pattern 3 — Quality Assurance & Handoff Validation (SubagentStop)
+### 6c) Pattern 3 — SubagentStart: Strictly Observational, Context Injection & Telemetry
+
+> Cannot block spawning (needs PreToolUse on Agent/Task); CAN log telemetry + inject `additionalContext`.
+
+| Concept | Pointer | Note |
+|---|---|---|
+| **Business 1 — Tenant Compliance** | `Exercise-3/hooks.py:69-78` + `WORKFLOW_ENFORCEMENT.md:6.3` | `organization_id` → `additionalContext` GDPR Art.28 disclaimer |
+| **Business 2 — Tier Routing** | `Exercise-3/hooks.py:69-78` + `gate.py:27-46` + `WORKFLOW_ENFORCEMENT.md:6.3` | `customer tier` → SLA/entitlement/warranty injection |
+| **Business 3 — Cost-Center Audit** | `Exercise-3/hooks.py:69-78` + `Exercise-3/agent.py:93,205-206` | Log `workflow+persona+dept+timestamp` → Datadog/Snowflake chargeback |
+| **Technical 1 — OTel Tracing** | `Exercise-3/hooks.py:69-78` + `WORKFLOW_ENFORCEMENT.md:6.3` | Child `trace_id`/`span_id` → `traceparent` via `additionalContext` |
+| **Technical 2 — Ephemeral Sandbox** | `Exercise-3/hooks.py:69-78` + `WORKFLOW_ENFORCEMENT.md:6.3` | Provision Docker/scratch DB → `endpoint+token` in `additionalContext` |
+| **Technical 3 — Budget/Cache** | `Exercise-3/hooks.py:69-78` + `WORKFLOW_ENFORCEMENT.md:6.3` | `token_budget` + `Redis cache_key` from state store → `additionalContext` |
+| Trap — block requires PreToolUse | `Exercise-3/hooks.py:92-101` + `gate.py:109-142` | Never rely on `SubagentStart` to block; use `PreToolUse` on `Agent`/`Task` |
+
+### 6d) Pattern 4 — Quality Assurance & Handoff Validation (SubagentStop)
 
 | Concept | Pointer | Note |
 |---|---|---|

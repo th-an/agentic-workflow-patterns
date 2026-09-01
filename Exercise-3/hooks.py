@@ -11,7 +11,7 @@ Covers the full Claude Agent SDK hook surface the exam expects under this catego
   Subagent-scoped hooks      — per-agent Pre/PostToolUse in AgentDefinition frontmatter
   Stop → SubagentStop auto-conversion — Stop hooks in subagent frontmatter become SubagentStop at runtime
 
-Three real-world patterns (see WORKFLOW_ENFORCEMENT.md §6 for deep dive):
+Four real-world patterns (see WORKFLOW_ENFORCEMENT.md §6 for deep dive):
 
   1. Financial Guardrails & Spawning Gates (PreToolUse)
      • Scenario: e-commerce / support pipeline — agent can refund or delegate to subagents.
@@ -25,7 +25,13 @@ Three real-world patterns (see WORKFLOW_ENFORCEMENT.md §6 for deep dive):
      • Real-world: PII Sanitization — mask SSN/phone/credentials;
                   Coordinator View Reshaping — condense raw returns into structured metadata.
 
-  3. Quality Assurance & Handoff Validation (SubagentStop)
+  3. SubagentStart — Strictly Observational; Context Injection & Telemetry
+     • Mechanism: SubagentStart cannot block spawning; injects additionalContext + logs telemetry.
+     • Business: tenant compliance disclaimers (GDPR Art.28), tier routing (SLA/entitlement injection),
+       cost-center audit (Datadog/Snowflake chargeback).
+     • Technical: OTel span propagation, ephemeral sandbox provisioning, budget/cache-key injection.
+
+  4. Quality Assurance & Handoff Validation (SubagentStop)
      • Scenario: coordinator delegates research — subagent returns incomplete findings / missing metadata.
      • Mechanism: SubagentStop intercepts completion (decision:block + reason) to prevent premature termination.
      • Real-world: Deterministic Validation — check required fields (source_url, JSON schema keys) exist;
@@ -68,9 +74,34 @@ except ImportError:
 
 def handle_subagent_start(payload: dict[str, Any]) -> dict[str, Any]:
     """
-    SubagentStart hook — observational.
-    Receives: {"subagent_type": "...", "subagent_id": "...", "prompt": "..."}
-    Cannot block/modify spawning; may log or inject extra context.
+    SubagentStart hook — Strictly Observational; Context Injection & Telemetry (Patterns 1-6).
+
+    A SubagentStart hook is strictly observational — it CANNOT block spawning (requires PreToolUse
+    on Agent/Task: handle_pre_tool_use). It CAN log telemetry and inject additionalContext into
+    the subagent's initial context window.
+
+    Hook Mechanism: fires AFTER coordinator's Agent/Task spawns subagent.
+      Receives: {"subagent_type": "...", "subagent_id": "...", "prompt": "..."}
+      Returns: {} (observe-only) or {"additionalContext": "..."} (inject into subagent's first turn).
+      Never returns decision:block — spawning already committed.
+
+    3 Real-World Business Use Cases (see WORKFLOW_ENFORCEMENT.md §6.3 for deep dive):
+      1. Tenant-Specific Compliance — inspect organization_id → inject GDPR Article 28 / jurisdictional
+         disclaimers without bloating coordinator prompt.
+      2. Dynamic Enterprise KB & Tier Routing — read customer tier (gate.py:SessionState) → inject SLA /
+         entitlement / warranty policy via additionalContext for tier-appropriate resolution.
+      3. Departmental Cost-Center Tagging & Audit — log immutable event to Datadog/Snowflake with
+         parent workflow ID, subagent persona, user/department, timestamp for chargeback.
+
+    3 Highly Technical Use Cases:
+      1. Distributed Tracing & OTel Span Propagation — init child trace_id/span_id linked to parent
+         OTel trace, inject traceparent header via additionalContext for APM visibility.
+      2. Ephemeral Sandbox & Workspace Provisioning — async provision Docker/scratch DB, pass endpoint
+         + token via additionalContext (just-in-time, decoupled from prompt).
+      3. Dynamic Budgets & Ephemeral Cache Injection — calculate remaining token/runtime budget from
+         Redis/state store, inject bounds + cache keys into additionalContext under hub-and-spoke isolation.
+
+    Trap: to prevent runaway/unauthorized spawning, use PreToolUse on Agent/Task, not SubagentStart.
     """
     print(f"[Hook:SubagentStart] subagent_type={payload.get('subagent_type')} id={payload.get('subagent_id')}")
     # Example: inject additional context
