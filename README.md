@@ -92,8 +92,14 @@ Prerequisite Gate for Financial Operations — demonstrates deterministic enforc
 - `Exercise-3/tools.py` — 3 tools (`get_customer`, `lookup_order`, `process_refund`) with JSON Schema `input_schema`
 - `Exercise-3/gate.py` — `SessionState`, `gated_process_refund`, `pre_tool_use_gate_hook`, enforcement spectrum
 - `Exercise-3/handoff.py` — `HandoffSummary` (5 fields + `is_complete()`), single & multi-concern examples
-- `Exercise-3/hooks.py` — All hook handlers: PreToolUse, PostToolUse, SubagentStart, SubagentStop + scoped hooks + auto-conversion
+- `Exercise-3/hooks.py` — All hook handlers: PreToolUse, PostToolUse, SubagentStart, SubagentStop + scoped hooks (`SCOPED_*_HANDLERS`, 6 personas) + auto-conversion — see `Exercise-3/FDE_PERSPECTIVE.md` + `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md`
 - `Exercise-3/agent.py` — Agent dispatcher, 3 mocked tests (gate bypass, handoff, multi-concern parallel) + live Messages API loop
+- `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md` — 6 PostToolUse patterns (metadata, pruning, PII, error masking, telemetry, hetero normalization)
+- `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md` — 6 SubagentStop QA gates (SEC/MSA/ticket + schema/provenance/pytest)
+- `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` — 6 subagent-scoped least-privilege patterns (procurement vs support, NDA redlining, HR vs directory, SQL read-only vs migration, log compression, sandbox injection) + RBAC matrix
+- `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` — 6 FDE declarative `Stop→SubagentStop` auto-conversion patterns (SAP/Coupa $10k, legal redline AST, CRM audit, pytest/ruff, sandbox teardown/SOC2, schema provenance) + chained YAML + decentralization principle
+- `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` — **NEW** — Unified `ClaudeCodeOptions(hooks={...})` production deployment contract: 6 holistic lifecycle use cases (ERP $500 spend + PO gate, GDPR/HIPAA + EU residency, SLA/CSAT, OTel APM, context+provenance, sandbox+regression+teardown) + error rollback pattern
+- `Exercise-3/FDE_PERSPECTIVE.md` — Forward Deployed Engineer deployment view: 7 hook categories as enterprise integration points (cost gating, HIPAA/context, OTel/tenant, QA, scoped RBAC, **Stop→SubagentStop auto-conversion** §6, **unified config contract** §7 production deployment) + end-to-end patterns
 
 **Run**
 ```bash

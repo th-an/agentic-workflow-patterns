@@ -400,6 +400,54 @@ def handle_post_tool_use(payload):
 
 *Outcome:* Enforces deterministic regulatory compliance (GDPR/HIPAA) directly within the orchestration runtime **before** data enters the conversation history — no prompt instruction can be bypassed. Fires in `agent.py:50-64` after every tool, including `Agent` subagent returns.
 
+#### 3 Additional Real-World Use Cases (Enterprise-Grade `PostToolUse` Transformations via `updatedToolOutput`)
+
+These complement the 3 detailed cases above and are filed in detail in `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md:3.4-3.6`.
+
+**4. Enterprise Database & API Error Masking (Preventing Security Leakage)**
+
+*The Scenario:* A SQL executor or internal REST API tool encounters a database failure or stack trace (e.g., exposing internal IP addresses, table schema definitions, or SQL syntax errors). Raw traces would leak infrastructure details if appended verbatim.
+
+*Hook Mechanism:* A `PostToolUse` hook intercepts the raw database error payload **before** it reaches the coordinator's message history (`hooks.py:150-174` pattern). It detects `Traceback` / `psycopg2` / `SQL syntax` signatures in `tool_output`.
+
+*Real-World Application:* Replaces raw stack traces with sanitized, standardized error objects (e.g., `{"status": "query_failed", "error_code": "INVALID_FILTER"}`) using `updatedToolOutput`. Prevents the coordinator LLM from getting confused by noisy tracebacks or leaking infrastructure details downstream:
+
+```python
+# Error masking — POSTTOOLUSE_SUPPLEMENT.md:3.4
+if "Traceback" in str(output) or "psycopg2" in str(output):
+    return {"updatedToolOutput": json.dumps({"status":"query_failed","error_code":"INVALID_FILTER"})}
+```
+
+**5. Multi-Agent Cost & Telemetry Aggregation**
+
+*The Scenario:* A coordinator spawns multiple subagents in parallel (`asyncio.gather` at `agent.py:211-223` / `Exercise-2/coordinator.py`), but operations requires end-to-end token attribution and latency tracking without altering prompt payloads.
+
+*Hook Mechanism:* When the coordinator's `Task`/`Agent` spawning tool call finishes, the `PostToolUse` hook extracts subagent execution runtime, token consumption, and model version from the raw return's telemetry sidecar (`hooks.py:150-174`):
+
+```python
+# Telemetry aggregation — POSTTOOLUSE_SUPPLEMENT.md:3.5
+meta = payload.get("tool_output", {}).get("_telemetry", {})
+log_telemetry(tokens=meta.get("tokens"), latency_ms=meta.get("latency_ms"), model=meta.get("model"))
+return {"updatedToolOutput": raw_content + f"\n\n[telemetry: tokens={meta.get('tokens')} latency={meta.get('latency_ms')}ms]"}
+```
+
+*Real-World Application:* The hook logs metrics directly to internal telemetry (e.g., Datadog, Prometheus) and injects an execution metadata footer into `updatedToolOutput`. This enables the central orchestrator to monitor its token budget programmatically while maintaining a clean conversational context.
+
+**6. Standardizing Heterogeneous Spoke Output Formats**
+
+*The Scenario:* Different subagents or third-party tools return varying output shapes (one returns CSV strings, another unstructured markdown, a third nested JSON). Coordinator aggregation would fail on shape mismatch.
+
+*Hook Mechanism:* A `PostToolUse` hook acts as a deterministic schema normalization layer directly on the `tool_output` (`hooks.py:150-174`). It parses each shape into a uniform envelope:
+
+```python
+# Heterogeneous normalization — POSTTOOLUSE_SUPPLEMENT.md:3.6
+normalized = normalize_to_schema(raw)  # CSV/markdown/JSON → {"content":...,"metadata":{...}}
+normalized.setdefault("metadata", {}).update({"agent_name": payload["tool_input"].get("subagent_type"), "timestamp": iso_now()})
+return {"updatedToolOutput": json.dumps(normalized)}
+```
+
+*Real-World Application:* Parses and transforms varied outputs into a uniform JSON schema with explicitly separated `content` and `metadata` dictionaries (including fields like `agent_name`, `timestamp`, and `subtopic`) before the result is appended to the coordinator's message history. This prevents parsing failures when the coordinator aggregates findings across diverse worker tools — same principle as `Finding` (`Exercise-2/models.py`) and `HandoffSummary` (`handoff.py:25-34`).
+
 > **Exam rule:** `PostToolUse` is the **only** hook that can transform the coordinator's view of a subagent via `updatedToolOutput` — `SubagentStop` can only `block` completion (`hooks.py:58-79`), not mutate output. To enforce metadata structure on an `Agent` return, use `PostToolUse` with `updatedToolOutput` envelope — see minimal implementation below.
 
 ```python
@@ -500,19 +548,72 @@ def handle_subagent_start(payload):
 
 > **Trap:** Never rely on `SubagentStart` to block spawning — it cannot. For runaway-agent or unauthorized-delegation prevention, wire `PreToolUse` on `Agent`/`Task` (`hooks.py:92-101`, `gate.py:109-142`). Use `SubagentStart` for `additionalContext` + telemetry only.
 
-### 6.4 Pattern 4 — Quality Assurance & Handoff Validation (`SubagentStop`)
+### 6.4 Pattern 4 — Quality Assurance & Completion Gates (`SubagentStop`)
 
-**Scenario:** A research coordinator delegates a topic analysis to a specialized subagent, but the subagent returns incomplete findings or missing source metadata (Exercise-2 attribution failure: `TEST_LOGS.md:118-126`).
+> **Core definition:** A `SubagentStop` hook acts as a completion gate: it evaluates a subagent's proposed termination and can **reject** it (`decision: "block"` + `reason`), which forces the subagent back into its loop to correct deficiencies rather than returning incomplete work to the coordinator. Importantly, it **does not** mutate or transform the output payload itself — that is `PostToolUse` with `updatedToolOutput` (`hooks.py:120-260`, `POSTTOOLUSE_SUPPLEMENT.md:1`, `SUBAGENTSTOP_SUPPLEMENT.md:1`).
 
-**Hook Mechanism:** A `SubagentStop` hook intercepts completion with `{"decision":"block","reason":…}` to prevent premature termination (`hooks.py:58-79`).
+**Hook Mechanism:** `SubagentStop` intercepts `stop_reason: "end_turn"` with `{"subagent_id","final_message","output"}` (`hooks.py:120-260`). It returns `{"decision":"allow"}` or `{"decision":"block","reason":"<exact gap>"}` — the `reason` is injected into the subagent's context, forcing loop re-entry. Does **not** return `updatedToolOutput` (see `WORKFLOW_ENFORCEMENT.md:6.2` trap). For file:line pointers see `CODE_MAPPING_POINTER.md:6d` and `SUBAGENTSTOP_SUPPLEMENT.md:7`.
 
-**Real-World Application:**
+#### 3 Business Real-World Use Cases for `SubagentStop`
 
-*   **Deterministic Validation:** Programmatically checks that required fields exist in the handoff payload before allowing completion — e.g., `source_url`, `citation keys`, `HandoffSummary.is_complete()` at `handoff.py:36-55` (5 fields), or `gate.py:45-46` verification state. `hooks.py:65-77` implements `customer_id`/`recommended_action` check; `agent.py:167-172,273` tests blocking.
-*   **Automatic Refinement:** If validation fails, hook **rejects** the stop request and sends the subagent back into its loop with specific `reason` context to fix gaps before handing control back to the coordinator — e.g., `return {"decision":"block","reason":"Handoff missing required fields (customer_id, recommended_action). Please complete all 5 fields before finishing."}` at `hooks.py:75`.
+**1. Financial Compliance & Regulatory Disclosure Validation**
+
+*The Scenario:* In an automated lending/advisory workflow, a financial analysis subagent prepares an investment assessment or credit memo for the coordinator to deliver to a client.
+
+*Hook Mechanism:* When the subagent attempts to finish (`stop_reason: "end_turn"`), `SubagentStop` (`hooks.py:120-260`) inspects the output text for mandatory jurisdictional disclaimers (e.g., APR disclosures, `SEC Rule 206` risk warnings) (`SUBAGENTSTOP_SUPPLEMENT.md:3.1`).
+
+*Business Value:* If the required legal disclosure is missing, the hook executes `decision: "block"` with the reason `"Missing mandatory SEC Rule 206 disclosure"`. The subagent is sent back to re-append the necessary compliance language, eliminating regulatory exposure without human intervention.
+
+**2. Contract Review & SLAs Completeness Gate**
+
+*The Scenario:* A procurement subagent analyzes vendor Master Services Agreements (MSAs) to extract terms such as liability caps, payment windows, and SLA indemnities.
+
+*Hook Mechanism:* `SubagentStop` checks whether all contract clauses mandated by company procurement policy were evaluated (`liability cap`, `payment terms`, `SLA`, `indemnification`, `termination`) (`SUBAGENTSTOP_SUPPLEMENT.md:3.2`).
+
+*Business Value:* If the subagent attempts to exit while omitting analysis on critical terms (e.g., indemnity limitations), the hook blocks completion and returns: `"Missing indemnification clause assessment; review section 12 before completion"`. No incomplete contracts pass downstream to legal sign-off.
+
+**3. Enterprise Customer Support Ticket Resolution Verification**
+
+*The Scenario:* A Tier-2 technical support subagent handles account remediation and attempts to mark a customer support ticket resolved.
+
+*Hook Mechanism:* `SubagentStop` intercepts completion and cross-checks the response against open customer inquiry items (e.g., verifying that both `billing dispute` and `password-reset` questions were addressed) — same `concerns[]` model as `handoff.py:33` / `agent.py:184-190` multi-concern (`SUBAGENTSTOP_SUPPLEMENT.md:3.3`).
+
+*Business Value:* If an inquiry remains unaddressed, the hook blocks: `"Customer had 2 inquiries; you addressed billing but missed password reset."` This prevents premature ticket closure and safeguards CSAT metrics.
+
+#### 3 Highly Technical Real-World Use Cases for `SubagentStop`
+
+**1. Strict Output JSON Schema & Deterministic Key Validation**
+
+*The Scenario:* A coordinator relies on a subagent to extract raw semi-structured text into a machine-readable JSON dictionary for database insertion or downstream API consumption.
+
+*Hook Mechanism:* The `SubagentStop` hook executes a fast, deterministic JSON schema validator (e.g., Pydantic or `jsonschema`) over the subagent's final output content block (`hooks.py:120-260`, `SUBAGENTSTOP_SUPPLEMENT.md:4.1`).
+
+*Technical Value:* If the subagent hallucinated the key casing (e.g., `user_id` instead of `userId`) or omitted a non-nullable field, the hook blocks termination with `decision: "block"` and returns the exact schema validation error traceback. The subagent re-enters the loop and corrects the JSON structure before handing control back.
+
+**2. Source Attribution & Provenance Field Enforcement**
+
+*The Scenario:* A research subagent conducts document discovery and web searches, producing claims that downstream synthesis agents must cite (`Exercise-2/models.py` `Finding`).
+
+*Hook Mechanism:* `SubagentStop` inspects the output payload to ensure every claim contains associated provenance metadata (`source_url`, `page_number`, `document_name`) (`hooks.py:120-260`, `SUBAGENTSTOP_SUPPLEMENT.md:4.2`). Complements `PostToolUse` metadata structuring (`POSTTOOLUSE_SUPPLEMENT.md:3.1`) — `PostToolUse` injects missing metadata into coordinator view, `SubagentStop` blocks until the subagent itself includes it.
+
+*Technical Value:* Prevents downstream attribution failure where synthesis agents produce unsourced claims due to missing metadata. If metadata objects are missing from the findings array, the hook blocks completion and prompts the subagent to re-query its sources and include exact URLs (mirrors `Exercise-2/TEST_LOGS.md:118-126` — 8 errors when stripped).
+
+**3. Test Suite Pass Verification in Automated Code Generation**
+
+*The Scenario:* A coding subagent edits an internal service repository and attempts to signal completion after modifying source files.
+
+*Hook Mechanism:* Upon the subagent's exit signal, `SubagentStop` executes the local unit test suite (e.g., `pytest` or `npm test`) against the modified codebase in the execution sandbox (ephemeral sandbox provisioned via `SubagentStart` `WORKFLOW_ENFORCEMENT.md:6.3` Technical 2) (`SUBAGENTSTOP_SUPPLEMENT.md:4.3`).
+
+*Technical Value:* If unit tests fail or coverage dips below the configured threshold, the hook blocks termination (`decision: "block"`) and feeds the stderr failure traces back into the subagent's context. The subagent remains active in its loop to debug and repair the code until tests pass cleanly.
+
+#### Deterministic Validation + Automatic Refinement (Handoff Example)
+
+**Deterministic Validation:** Programmatically checks that required fields exist in the handoff payload before allowing completion — e.g., `source_url`, citation keys, `HandoffSummary.is_complete()` at `handoff.py:36-55` (5 fields), or `gate.py:45-46` verification state. `hooks.py:120-260` implements the 6 gates above plus the `customer_id`/`recommended_action` check; `agent.py:167-172,273` tests blocking.
+
+**Automatic Refinement:** If validation fails, hook **rejects** the stop request and sends the subagent back into its loop with specific `reason` context to fix gaps before handing control back to the coordinator — e.g., `return {"decision":"block","reason":"Handoff missing required fields (customer_id, recommended_action). Please complete all 5 fields before finishing."}` at `hooks.py` handoff branch, or `"Missing mandatory SEC Rule 206 disclosure"` / `"Missing indemnification clause assessment; review section 12"` / `"Tests failed …"` for the patterns above.
 
 ```python
-# Minimal SubagentStop handoff validator (as in hooks.py:58-79)
+# Minimal SubagentStop handoff validator (as in hooks.py:120-260 handoff branch)
 def handle_subagent_stop(payload):
     data = payload.get("output") or {}
     if isinstance(data, dict) and "customer_id" in data:
@@ -520,11 +621,237 @@ def handle_subagent_stop(payload):
             return {"decision": "block",
                     "reason": "Handoff missing required fields — complete all 5 fields before finishing."}
     return {"decision": "allow"}
+
+# Financial disclosure gate (SUBAGENTSTOP_SUPPLEMENT.md:3.1)
+if "investment assessment" in text.lower():
+    missing = [d for d in ["APR","risk warning","SEC Rule"] if d.lower() not in text.lower()]
+    if missing:
+        return {"decision":"block","reason": f"Missing mandatory disclosure(s): {', '.join(missing)}"}
+
+# JSON schema gate (SUBAGENTSTOP_SUPPLEMENT.md:4.1) — userId vs user_id casing
+if "user_id" in data:
+    return {"decision":"block","reason":"Schema validation failed — key 'user_id' should be 'userId' (camelCase)."}
 ```
 
-Subagent re-enters loop with `reason` injected as context, fixes the payload, and re-attempts `SubagentStop` — deterministic QA without prompt reliance. For **output transformation** (vs. gating), use `PostToolUse` on `Agent` with `updatedToolOutput`.
+Subagent re-enters loop with `reason` injected as context, fixes the payload, and re-attempts `SubagentStop` — deterministic QA without prompt reliance. For **output transformation** (vs. gating), use `PostToolUse` on `Agent` with `updatedToolOutput` (`POSTTOOLUSE_SUPPLEMENT.md:1`).
 
-> **Want to see more?** Each pattern has a runnable stub in `Exercise-3/hooks.py:46-126` and is exercised in `Exercise-3/agent.py:72-278`. Extend `handle_pre_tool_use` with the `$500` check above or `handle_subagent_stop` with the `is_complete()` call for a production-ready guardrail.
+> **Want to see more?** Each pattern has a runnable stub in `Exercise-3/hooks.py:120-260` and is exercised in `Exercise-3/agent.py:72-278`. Extend `handle_pre_tool_use` with the `$500` check or `handle_subagent_stop` with `is_complete()` / `jsonschema` / `pytest` gates for production. See `SUBAGENTSTOP_SUPPLEMENT.md:5` for hook-vs-hook decision table and `§6` for end-to-end handoff flow.
+
+### 6.5 Pattern 5 — Subagent-Scoped `PreToolUse` and `PostToolUse` Hooks: Least-Privilege RBAC
+
+> **Principle:** Subagent-scoped hooks apply deterministic policies and output transformations **exclusively to specific worker agents** rather than blanket rules across the entire system — least-privilege scoping via `AgentDefinition(hooks=...)` at `Exercise-3/hooks.py:441-476` (`SUBAGENT_HOOKS_EXAMPLE`). See `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` for 6 deep dives and `Exercise-3/FDE_PERSPECTIVE.md:5` for FDE deployment view.
+
+Unlike coordinator hooks (global), scoped hooks fire only for that worker's tool calls. This prevents polluting unprivileged personas with irrelevant checks — e.g., a `$500` procurement cap should not burden a `customer_support_subagent` with a `$25` courtesy-credit gate.
+
+**Registration (SDK dictionary):**
+
+```python
+# Subagent-scoped hook — fires ONLY for procurement_subagent
+ClaudeCodeOptions(
+    agents={
+        "procurement_subagent": AgentDefinition(
+            description="Handles PO creation",
+            prompt="You handle procurement...",
+            tools=["query_catalog", "create_purchase_order"],
+            hooks={
+                "PreToolUse": [{"matcher": "create_purchase_order",
+                                "hooks": [{"type": "command", "command": "python hooks/procurement_cap.py"}]}]
+            }
+        )
+    }
+)
+```
+
+#### 3 Business Real-World Use Cases
+
+**1. Tiered Financial Spending Caps (Procurement vs Tier-1 Support) — `SUBAGENT_SCOPED_SUPPLEMENT.md:3.1`**
+
+*Scenario:* `procurement_subagent` purchases licenses/hardware via `create_purchase_order`; `customer_support_subagent` processes `$25` courtesy credits. Same tool surface, different authorization thresholds.
+
+*Hook:* Subagent-scoped `PreToolUse` strictly on `procurement_subagent` — `hooks.py:SCOPED_PRE_TOOL_USE_HANDLERS["procurement_subagent"]` (`_scoped_procurement_cap`): `if amount > 500 → block → ServiceNow/manager approval`. Support subagent runs under independent `$25` gate or no procurement permissions at all.
+
+*Value:* Prevents rogue spending; enforces deterministic delegation-of-authority without polluting unprivileged subagents — same pattern as `hooks.py:138-164` billing cap but scoped per persona.
+
+**2. Legal Contract Redlining vs General Drafting Permissions — `SUBAGENT_SCOPED_SUPPLEMENT.md:3.2`**
+
+*Scenario:* Legal orchestrator coordinates `nda_review_subagent` (standardized boilerplate redlines) and `external_counsel_subagent` (broader drafting). High-risk indemnification clauses must not be altered autonomously.
+
+*Hook:* Scoped `PreToolUse` on NDA reviewer (`_scoped_nda_redline_gate` at `hooks.py`) blocks `Edit`/`Write` if target clause matches non-standard liability terms (`indemnif`, `hold harmless`, `unlimited liability`) while allowing standard clause edits to pass.
+
+*Value:* Eliminates organizational legal risk by enforcing strict programmatic boundary lines on junior/automated workflows while permitting autonomous drafting for routine agreements.
+
+**3. Role-Based Data Access (HR Compensation vs General Directory Search) — `SUBAGENT_SCOPED_SUPPLEMENT.md:3.3`**
+
+*Scenario:* Internal enterprise assistant coordinates `hr_benefits_subagent` (compensation packages) and `it_directory_subagent` (office desk locations). Both call `query_employee_db`.
+
+*Hook:* Both call the same tool, but with **different scoped `PostToolUse` hooks**: `hr_benefits_subagent` has entitlement-gated salary passthrough (`_scoped_hr_benefits_redaction` — verifies caller token before allowing salary fields); `it_directory_subagent` strips all payroll/SSN columns (`_scoped_it_directory_strip`).
+
+*Value:* Guarantees GDPR/payroll privacy regulatory compliance via field-level access control at the tool perimeter per agent persona.
+
+#### 3 Highly Technical Real-World Use Cases
+
+**1. Scoped SQL Mutation Interception (Read-Only Analytics vs Migration Agent) — `SUBAGENT_SCOPED_SUPPLEMENT.md:3.4`**
+
+*Scenario:* DB admin coordinator delegates to `reporting_subagent` (analytical `SELECT` only) and `migration_subagent` (authorized `DDL`/`DML`). Both have `execute_sql`.
+
+*Hook:* Scoped `PreToolUse` on `reporting_subagent` (`_scoped_reporting_sql_guard` at `hooks.py`) parses SQL AST — blocks `DROP`/`ALTER`/`UPDATE`/`DELETE`; `migration_subagent`'s scoped hook instead enforces table-locking timeouts and rollback semantics.
+
+*Value:* Least-privilege security at execution boundary — prompt injection/hallucination in reporting subagent cannot alter production tables.
+
+**2. Asymmetric Payload Compression (Log Parsing vs Fast Search) — `SUBAGENT_SCOPED_SUPPLEMENT.md:3.5`**
+
+*Scenario:* DevOps triage coordinator deploys `log_analyzer_subagent` (CloudWatch/Datadog raw container output, MB-sized) and `status_checker_subagent` (health ping endpoints, tiny JSON).
+
+*Hook:* `log_analyzer_subagent` possesses scoped `PostToolUse` (`_scoped_log_compression`) that compresses/deduplicates megabyte stack trace arrays into dense 10-line error distribution via `updatedToolOutput`; status checker bypasses compression entirely.
+
+*Value:* Prevents context window exhaustion without imposing deserialization latency on lightweight tools — scoped asymmetric optimization vs blanket pruning.
+
+**3. Ephemeral Sandbox Token Injection for Code Execution — `SUBAGENT_SCOPED_SUPPLEMENT.md:3.6`**
+
+*Scenario:* Dev coordinator delegates to `untrusted_code_evaluator` (ephemeral isolated Docker) and `documentation_indexer` (local disk).
+
+*Hook:* Scoped `PreToolUse` on `untrusted_code_evaluator` (`_scoped_sandbox_token_injection`) intercepts `bash_execute`, provisions fresh container with network isolation disabled, injects short-lived auth tokens into tool arguments. Documentation indexer executes safely on local tools without container overhead.
+
+*Value:* Decouples infrastructure provisioning from agent reasoning — sandboxing only where code-execution risk exists.
+
+#### FDE Integration (Least-Privilege RBAC in Production)
+
+FDEs treat subagent-scoped hooks as the programmatic RBAC layer for on-prem swarms: see `Exercise-3/FDE_PERSPECTIVE.md:5` for full deployment matrix including identity vs helpdesk credential-reset gating and asymmetric network egress controls — only web-crawling subagents can initiate external HTTPS requests, internal analytical subagents remain air-gapped.
+
+| Hook | Pointer | Role & exam trap |
+|---|---|---|
+| Subagent-scoped `PreToolUse` (`$500` cap, NDA redline, SQL read-only, sandbox token) | `hooks.py:SCOPED_PRE_TOOL_USE_HANDLERS` + `SUBAGENT_HOOKS_EXAMPLE:procurement_subagent/nda_review_subagent/reporting_subagent/untrusted_code_evaluator` | Fires only for that worker — enables per-persona policy without coordinator wiring |
+| Subagent-scoped `PostToolUse` (HR salary entitlement, IT strip, log compression) | `hooks.py:SCOPED_POST_TOOL_USE_HANDLERS` + `SUBAGENT_SCOPED_SUPPLEMENT.md:3.3/3.5` | Asymmetric transforms per persona via `updatedToolOutput` |
+
+### 6.6 Pattern 6 — Stop → SubagentStop Auto-Conversion: Decentralized Declarative Policy (FDE)
+
+> **FDE enterprise problem:** Monolithic coordinator scripts maintaining custom exit listeners for dozens of subagents are messy and un-auditable. FDEs instead package each subagent as a self-contained, auditable deployment unit where persona, allowed tools, and completion gates live in a single frontmatter manifest (`hooks.py:642-760` `FDE_DECLARATIVE_FRONTMATTERS`). When the subagent's agentic loop signals `end_turn`, the runtime intercepts it deterministically before handing control back to hub — `Stop` in subagent frontmatter auto-converts to `SubagentStop` at runtime. Full deep dive: `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` + `Exercise-3/FDE_PERSPECTIVE.md:6`.
+
+```
+Frontmatter manifest: description + prompt + tools + hooks.Stop (declarative policy)
+          ↓ runtime
+Subagent loop: end_turn → [Stop → SubagentStop gate: allow or block+reason → re-enter isolated loop]
+          ↓ only on allow
+Coordinator hub (unpolluted by broken attempts)
+```
+
+**Frontmatter YAML — declares policy that travels with the spoke:**
+
+```yaml
+# Procurement delegated authority — SAP/Coupa $10k (AUTOCONVERSION_SUPPLEMENT.md:3.1)
+hooks:
+  Stop:
+    - hooks: [{type: command, command: "python hooks/procurement_authority_gate.py --threshold 10000"}]
+# → if PO.total > 10000 → decision:block → ServiceNow/PagerDuty before coordinator sees order
+```
+
+#### 3 Business Real-World Use Cases (FDE Enterprise View) — `AUTOCONVERSION_SUPPLEMENT.md:3`
+
+**1. Enterprise Procurement Delegated Authority Gating (SAP/Coupa) — `hooks.py:FDE_DECLARATIVE_FRONTMATTERS["procurement_delegated_authority"]`**
+
+CFOs will not approve bots if LLM can trigger commitments beyond policy limits. Threshold declared in frontmatter `Stop` hook; when subagent attempts to finish drafting PO, runtime executes check as `SubagentStop` gate. If PO > $10,000 → `decision: "block"` → ServiceNow/PagerDuty approval queue. Deterministic exception — authority taken from model discretion.
+
+**2. Legal Operations & Contract Redline Verification — `hooks.py:FDE_DECLARATIVE_FRONTMATTERS["legal_redline_verification"]`**
+
+Legal cannot risk missing indemnification caps. Declarative `Stop` regex/AST hook scans draft redline for mandatory clauses upon exit. Missing → `block` + feeds missing clause requirements back into prompt, forcing autonomous revision within isolated loop before bubbling to coordinator.
+
+**3. Enterprise Support Process Compliance (CRM Audit IDs & CSAT) — `hooks.py:FDE_DECLARATIVE_FRONTMATTERS["support_crm_compliance"]`**
+
+Support agents closing tickets without CRM audit records corrupt telemetry and violate SLAs. Frontmatter `Stop` runs API check vs Zendesk/Salesforce for `audit_id` + `resolution_tags`. Missing → `block` with deterministic error, keeping metrics intact without manager auditing.
+
+#### 3 Technical Real-World Use Cases (FDE Production View) — `AUTOCONVERSION_SUPPLEMENT.md:4`
+
+**1. Sandboxed Git Pre-Commit & Unit Test Gating — `hooks.py:FDE_DECLARATIVE_FRONTMATTERS["sandboxed_codegen_gate"]`**
+
+LLM reports "completed" despite failing tests. Shell-level `Stop` hook (`pytest tests/ -q && ruff check .`) declared in coding subagent's Markdown frontmatter. Tests fail → `block` + captures `stderr` into subagent's message array; coordinator remains unpolluted by broken iterations.
+
+**2. Ephemeral Sandbox Tear-Down & Secret Revocation (Cloud FinOps) — `hooks.py:FDE_DECLARATIVE_FRONTMATTERS["sandbox_teardown"]`**
+
+ETL subagents provision scratch schemas / short-lived AWS IAM tokens that become orphaned vulnerabilities. Frontmatter registers cleanup `Stop` hook (`terraform destroy -auto-approve && aws iam delete-access-key ...`) — auto-triggers even on crash, decoupling teardown from coordinator logic and guaranteeing SOC2 hygiene.
+
+**3. Strict Output JSON Schema & Metadata Provenance Enforcement — `hooks.py:FDE_DECLARATIVE_FRONTMATTERS["schema_provenance_gate"]`**
+
+LLM alters JSON casing or drops citation URLs → downstream DB/parser crashes and attribution failures. Pydantic/JSON-schema validator in frontmatter `Stop` hook verifies both extracted values and provenance metadata (`source_url`, `page_number`). Failure → `block` with exact traceback so subagent fixes serialization before coordinator resumes aggregation. Complements `PostToolUse` metadata injection (§6.2) — `PostToolUse` injects for coordinator view, `SubagentStop` blocks until spoke fixes itself.
+
+#### Chaining Multiple Validations in a Single Stop Hook — Frontmatter YAML — `AUTOCONVERSION_SUPPLEMENT.md:5`
+
+```yaml
+# hooks.py:FDE_DECLARATIVE_FRONTMATTERS["chained_validations"]
+hooks:
+  Stop:
+    - hooks:
+        - {type: command, command: "python hooks/validate_schema.py"}
+        - {type: command, command: "python hooks/check_audit_id.py"}
+        - {type: command, command: "pytest tests/ -q"}
+```
+
+Each command's non-zero exit or `decision:block` halts exit; runtime aggregates reasons. Exam: `Stop` in subagent frontmatter → runtime `SubagentStop`; `Stop` in coordinator is still `Stop`.
+
+| Concept | Pointer |
+|---|---|
+| Auto-conversion definition | `hooks.py:642-670` `AUTO_CONVERSION_DOC` + `AUTOCONVERSION_SUPPLEMENT.md:1` |
+| FDE declarative manifests (6 + chained) | `hooks.py:FDE_DECLARATIVE_FRONTMATTERS` + `AUTOCONVERSION_SUPPLEMENT.md:2` |
+| Chaining YAML syntax | `hooks.py:FDE_DECLARATIVE_FRONTMATTERS["chained_validations"]` + `FDE_PERSPECTIVE.md:6.7` |
+
+### 6.7 Pattern 7 — Unified Configuration `ClaudeCodeOptions(hooks={...})`: Production Deployment Contract (FDE)
+
+> From an FDE perspective, `ClaudeCodeOptions(hooks={...})` is not just syntax — it is the **production deployment contract**. Enterprise buyers (InfoSec, DBA teams, CFO offices) do not trust probabilistic LLM reasoning with core systems; they demand deterministic, auditable software gates. The unified config enforces the "deterministic exception" across the entire agent lifecycle without scattering ad-hoc scripts. **Canonical wiring:** `Exercise-3/hooks.py:795-860` (`UNIFIED_HOOKS_CONFIG` + `FDE_UNIFIED_DEPLOYMENT_CONTRACT` — `PreToolUse`/`PostToolUse`/`SubagentStart`/`SubagentStop` + `agents` scoped manifests in one contract). Full deep dive: `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` + `Exercise-3/FDE_PERSPECTIVE.md:7`.
+
+```
+ClaudeCodeOptions(hooks={ ← deployment contract enterprise signs
+  PreToolUse:  {process_refund/create_purchase_order: $500 ServiceNow gate; Agent/Task: spawning; execute_sql: AST}
+  PostToolUse: {Agent/Task/Read/query_employee_db: PII scrub + provenance envelope + context prune + OTel log}
+  SubagentStart: {trace_id child span + EU residency + SLA tier + sandbox provision + cache_key/budget}
+  SubagentStop:  {PO validation, schema/provenance, CRM audit/CSAT, pytest/ruff, sandbox teardown}
+  agents: {procurement/NDA/HR/…: scoped hooks + Stop→SubagentStop declarative gates}
+})
+    ↓ runtime enforces deterministic exception per operation — no scattered scripts
+```
+
+#### 3 Business Use Cases — Unified Lifecycle (Enterprise Deployment) — `UNIFIED_CONFIG_SUPPLEMENT.md:3`
+
+**1. Delegated Financial Authority & ERP Spend Protection — `hooks.py:UNIFIED_HOOKS_CONFIG` `PreToolUse:create_purchase_order` + `SubagentStop`**
+
+Procurement leaders (SAP/Coupa) refuse autonomous execution if model can hallucinate zero or re-order unchecked. Unified `PreToolUse` inspects payment payloads — if order > $500, pauses execution and forwards JSON payload to ServiceNow/Slack approval queue; simultaneously, `SubagentStop` gate in same manifest validates authorized PO number was received before allowing purchasing agent to finalize. Value: delegation-of-authority in code — customer signs off because financial rules are immutable, independent of prompt.
+
+**2. End-to-End Regulatory Compliance (GDPR/HIPAA) & Sanitization — `hooks.py:UNIFIED_HOOKS_CONFIG` `SubagentStart` + `PostToolUse`**
+
+Legal/security will fail review if raw patient records, banking secrets, or EU citizen data persist in LLM context windows. `SubagentStart` injects tenant residency constraints (`"Route only to EU AWS endpoints"`) via `additionalContext`; unified `PostToolUse` interceptor scrubs every DB query result with deterministic regex (`PII_PATTERNS` at `hooks.py:320-325`) before history append. Value: regulatory perimeter defense — FDE proves to auditors PII never enters message array, meeting SOC2/HIPAA at network edge (see also `POSTTOOLUSE_SUPPLEMENT.md:3.3`).
+
+**3. Enterprise Support SLA & Customer CSAT Protection — `hooks.py:UNIFIED_HOOKS_CONFIG` `SubagentStart` + `SubagentStop`**
+
+Tier-2 support subagents often exit prematurely when problems get complex, reporting false resolution and destroying CSAT. `SubagentStart` inspects CRM tier (Enterprise Platinum) and injects SLAs + entitlement policies; `SubagentStop` intercepts completion — if subagent forgot audit ID or left inquiry unaddressed → `decision: "block"` → back into loop. Value: protects account retention deterministically — adheres to client support SOPs without manual auditing (see also `SUBAGENTSTOP_SUPPLEMENT.md:3.3`).
+
+#### 3 Technical Use Cases — Unified Lifecycle (Production Runtime) — `UNIFIED_CONFIG_SUPPLEMENT.md:4`
+
+**1. Distributed APM Tracing (OpenTelemetry Across Subagent Boundaries) — `hooks.py:UNIFIED_HOOKS_CONFIG` `SubagentStart` + `PostToolUse:Agent`**
+
+Subagents execute in isolated stateless sessions — APM dashboards (Datadog, Jaeger, Dynatrace) show broken traces. `SubagentStart` extracts coordinator `trace_id`, spins child span, injects headers via `additionalContext`; `PostToolUse` logs latencies/status codes/payload sizes to active child span. Value: restores complete observability — full flame graphs without polluting prompts.
+
+**2. Dynamic Context Budgeting & Provenance Metadata Retention — `hooks.py:UNIFIED_HOOKS_CONFIG` `PostToolUse:Agent` + `SubagentStop`**
+
+100-page vendor agreements / log dumps trigger `model_context_window_exceeded`; raw stripping causes attribution failures. `PostToolUse` intercepts raw outputs, prunes boilerplate, binds claims with `source_url`/`page_number` via `updatedToolOutput`; `SubagentStop` audits finding array — missing citations → `block` handoff. Value: solves context bloat while preventing attribution failures — coordinator stays under token limits with strictly cited evidence (see also `POSTTOOLUSE_SUPPLEMENT.md:3.1-3.2` + `SUBAGENTSTOP_SUPPLEMENT.md:4.2`).
+
+**3. Ephemeral Sandbox Provisioning & Automated Regression Testing — `hooks.py:UNIFIED_HOOKS_CONFIG` `SubagentStart` + `SubagentStop`**
+
+Coding/migration subagents hand back broken syntax or leave containers running. `SubagentStart` provisions isolated scratch container, passes tokens via `additionalContext`; `SubagentStop` triggers containerized `pytest && ruff check .` — if tests fail → `decision: "block"` + stack trace into subagent loop; completion lifecycle tears down container and revokes IAM. Value: decouples infra lifecycle from agent reasoning — zero-defect deliveries + FinOps protection.
+
+#### Error-Handling Rollbacks — `UNIFIED_CONFIG_SUPPLEMENT.md:5`
+
+> Would you like to examine how an FDE structures error-handling rollbacks when a downstream client tool fails?
+
+**Pattern:** Unified `PostToolUse` error masking (`Traceback`/`psycopg2` → `{"status":"query_failed","error_code":"INVALID_FILTER"}` at `POSTTOOLUSE_SUPPLEMENT.md:3.4`) sanitizes raw failures before hub sees them, while `SubagentStop` rollback audit verifies compensation transaction executed — if missing → `decision: "block"` → subagent retries with correct semantics. Coordinator sees clean `error_code` to branch on — all without ad-hoc `try/except` scattered in agent code.
+
+| Concept | Pointer |
+|---|---|
+| Unified deployment contract | `hooks.py:795-860` (`UNIFIED_HOOKS_CONFIG` + `FDE_UNIFIED_DEPLOYMENT_CONTRACT`) + `UNIFIED_CONFIG_SUPPLEMENT.md:1` |
+| Delegated authority ($500 → ServiceNow + PO gate) | `hooks.py:UNIFIED_HOOKS_CONFIG:PreToolUse:create_purchase_order + SubagentStop` + `UNIFIED_CONFIG_SUPPLEMENT.md:3.1` + `FDE_PERSPECTIVE.md:7.1` |
+| GDPR/HIPAA sanitization + EU residency | `hooks.py:UNIFIED_HOOKS_CONFIG:PostToolUse:query_employee_db + SubagentStart` + `PII_PATTERNS` + `UNIFIED_CONFIG_SUPPLEMENT.md:3.2` |
+| SLA/CSAT (tier → block premature exit) | `hooks.py:UNIFIED_HOOKS_CONFIG:SubagentStart/SubagentStop` + `UNIFIED_CONFIG_SUPPLEMENT.md:3.3` |
+| OTel APM (trace → flame graph) | `hooks.py:UNIFIED_HOOKS_CONFIG:SubagentStart + PostToolUse:Agent` + `UNIFIED_CONFIG_SUPPLEMENT.md:4.1` |
+| Context + provenance | `hooks.py:UNIFIED_HOOKS_CONFIG:PostToolUse:Agent + SubagentStop` + `UNIFIED_CONFIG_SUPPLEMENT.md:4.2` |
+| Sandbox + regression + teardown | `hooks.py:UNIFIED_HOOKS_CONFIG:SubagentStart + SubagentStop` + `UNIFIED_CONFIG_SUPPLEMENT.md:4.3` |
+| Error rollbacks (sanitized error_code + rollback gate) | `hooks.py:UNIFIED_HOOKS_CONFIG:PostToolUse:execute_sql + SubagentStop` + `UNIFIED_CONFIG_SUPPLEMENT.md:5` |
 
 ---
 
@@ -567,7 +894,114 @@ Overall: ✓ ALL PASS
 
 ---
 
-## 8. Decision Checklist (for the exam and for code review)
+## 8. Subagent Isolation, Hub-and-Spoke & Why Hook Injection Is Necessary
+
+> **New supplements:** `Exercise-3/FDE_PERSPECTIVE.md` (FDE enterprise deployment: cost gating, HIPAA, OTel, RBAC, auto-conversion) + `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` (§6.5 scoped RBAC) + `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` (§6.6 decentralized declarative `Stop→SubagentStop`) extend §6.5-6.6. The isolation principles below explain *why* those injections are necessary.
+
+> **Principle:** All subagents are **isolated by default** — stateless, no shared memory, no lateral communication — and that is precisely why hook injection is necessary. (`Exercise-3/POSTTOOLUSE_SUPPLEMENT.md:4`)
+
+### 8.1 Aren't all subagents isolated? Contextually isolated? Hub-and-Spoke?
+
+- **Isolated:** Yes. Subagents are stateless functions executing independent API calls with no shared memory, global variables, or inter-agent channels (`hooks.py:1-47` header; `Exercise-2/agents.py` scoped `AgentDefinition`).
+- **Contextually isolated:** Yes. A subagent does not inherit coordinator chat history, system instructions, or prior subagent outputs unless explicitly passed in its prompt payload. Stripping metadata before synthesis causes attribution failures (`Exercise-2/models.py` `Finding` vs stripped claims).
+- **Hub-and-Spoke:** Yes. All communication flows exclusively through the hub (coordinator) and never laterally between spokes. (`Exercise-3/agent.py:175-278` decomposition → `asyncio.gather` → unified `HandoffSummary`)
+
+### 8.2 Why the technical value exists — the Redis/budget injection pattern
+
+Because subagents have zero default access to outside context, they cannot natively know about runtime state (remaining token budgets) or external infrastructure (Redis cache holding pre-parsed documents).
+
+```
+                ┌──────────────────────────────────┐
+                │   Coordinator / Execution Host   │
+                └───────────────┬──────────────────┘
+                                │
+               (SubagentStart: injects Redis key
+                & remaining token budget into context)
+                                │
+                                ▼
+                   ┌─────────────────────────┐
+                   │  Isolated Spoke Agent   │
+                   │  (Knows ONLY its prompt │
+                   │   + injected context)   │
+                   └─────────────────────────┘
+```
+
+*The Problem:* If Subagent B needs data Subagent A cached in Redis, B cannot ask A directly (violates hub-and-spoke) nor guess the cache location (contextual isolation).
+*The Solution via `SubagentStart`:* Hook injects cache pointer (`cache_key: "doc_summary_123"`) and execution params (`budget_remaining: 1200_tokens`) into `additionalContext` at spawn (`hooks.py:46-55` `return {"additionalContext": ...}`).
+*The Result:* Subagent receives exact infrastructure pointer in isolated prompt — no agent-to-agent chatter, no leaky globals, no boundary violation. See `POSTTOOLUSE_SUPPLEMENT.md:4.2-4.4` for 6 injection patterns (tenant compliance, tier routing, cost-center audit, OTel, sandbox, budget/cache).
+
+### 8.3 Token awareness & execution parameters for cached data
+
+**Is the subagent aware of its remaining tokens? No.** (`POSTTOOLUSE_SUPPLEMENT.md:4.3`)
+- No global/session scope — only immediate input array + `max_tokens`.
+- Stateless API invocations — fresh isolated request each time (`Exercise-1/agent_loop.py:79-84`).
+- Shared ceiling problem: 10,000-token enterprise ceiling with 8,800 consumed → uninformed subagent emits 2,000-word response breaching threshold. Injecting `budget_remaining: 1200_tokens` via `additionalContext` lets it adaptively condense.
+
+**Why execution parameters are needed for "already collected data":** (`POSTTOOLUSE_SUPPLEMENT.md:4.4`)
+- **Access pointers vs. context bloat:** `cache_key` allows retrieval via tool vs packing hundreds of thousands of tokens into prompt.
+- **Dynamic chunk & scope partitioning:** `start_page:50, end_page:100, focus_fields:["financial_metrics"]` tells subagent which slice to process — avoids re-analyzing handled parts.
+- **Output concurrency & format targets:** Params provide schema/depth/char limits so output matches downstream synthesis expectations.
+
+---
+
+## 9. Mandatory vs Optional Execution Parameters
+
+Divided as in `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md:5`. All pointers below are authoritative file:line.
+
+### 9.1 Subagent Configuration & Tool Calling (`AgentDefinition` / Tool Gate)
+
+**Mandatory:**
+- **`allowedTools` containing `"Task"` (or `"Agent"`)**: Binary gate for coordinator to spawn subagents. Without it, `query()` cannot invoke any subagent. (`Exercise-2/README.md:Step1` · `Exercise-2/agents.py` · `Exercise-3/gate.py:109-142`)
+- **`AgentDefinition` triple** (every subagent strictly requires):
+  1. **Description** — coordinator LLM uses it to decide when to invoke.
+  2. **System Prompt** — behavioral instructions/persona.
+  3. **Tool Restrictions** — scoped permissions (`tools=["WebSearch","WebFetch"]` vs `["Read","Grep","Glob"]` vs `[]`).
+- **Assigned Subtopic / Task Objective (in Prompt)**: Must be injected dynamically — subagents start with zero inherited state.
+
+**Optional / Context-Dependent:**
+- **`context_instructions`**: Operational guidelines passed alongside subtopic.
+- **Raw Collected Data (`raw_data`)**: Forwarded intermediate results — mandatory *only* when downstream depends on prior outputs (e.g., `Finding[]` → synthesis), else not required.
+- **Structured Provenance Metadata (`source_url`, `title`, `page_number`)**: Optional for internal execution, mandatory when downstream synthesis requires attribution (see `Exercise-2/models.py` `verify_attribution()` + 8 errors when stripped).
+
+### 9.2 Messages API Call Parameters (`client.messages.create`)
+
+As implemented in `Exercise-1/agent_loop.py:79-84`:
+
+**Mandatory:**
+- **`model`** — model identifier (e.g., `MODEL_NAME` `claude-haiku-4-5-20251001`) — `agent_loop.py:80`.
+- **`max_tokens`** — upper generation ceiling — `agent_loop.py:81`.
+- **`messages`** — turn array with at least user role/content — `agent_loop.py:74,82`.
+
+**Optional:**
+- **`system`** — top-level persona/instruction string (API accepts without it, but standard).
+- **`tool_choice`** — controls tool selection; defaults auto; `'any'` is anti-pattern (prevents `end_turn`).
+
+### 9.3 Loop Control Parameters
+
+**Mandatory for Primary Control:**
+- **`stop_reason` Inspection** — only authoritative signal (`"tool_use"` → continue, `"end_turn"` → terminate) — `agent_loop.py:89-113`.
+
+**Optional (Secondary Safeguard):**
+- **`max_refinement_iterations` / Iteration Caps** — secondary safety net (`agent_loop.py:63` `MAX_ITERATIONS=20`). Must **never** be primary termination.
+
+### 9.4 Summary Reference Table
+
+| Execution Parameter | Level | Purpose / Role |
+|---|---|---|
+| **`allowedTools: ["Task" / "Agent"]`** | **Mandatory** | Binary capability gate allowing coordinator to spawn subagents |
+| **`AgentDefinition` (Desc, System Prompt, Tools)** | **Mandatory** | Programmatic definition enabling dynamic selection and scoping |
+| **`model`, `max_tokens`, `messages`** | **Mandatory** | Core API payload required to create a message turn |
+| **`stop_reason` check** | **Mandatory** | Authoritative primary control logic for loop continuation/exit |
+| **`system` (in API call)** | **Optional** | Role/persona behavioral constraints |
+| **`context_instructions` / `raw_data`** | **Optional** | Injected only when subagent requires task-specific context or prior findings |
+| **Structured Metadata (`source_url`, etc.)** | **Optional** | Required only if downstream synthesis mandates attribution |
+| **Iteration Cap (`max_refinement_iterations`)** | **Optional** | Secondary fallback safeguard against runaway execution |
+
+> For a missing-metadata attribution failure walkthrough, see `Exercise-2/TEST_LOGS.md:118-126` — 8 errors trace back to coordinator stripping `source_url`/`page_number` before synthesis, not synthesis prompt.
+
+---
+
+## 10. Decision Checklist (for the exam and for code review)
 
 - [ ] Financial / security / compliance operation? → **must** have programmatic gate (`PreToolUse` / code-level `if not verified: block`). Prompt-only is wrong.
 - [ ] `process_refund` (or equivalent) checks `session.is_verified()` and `customer_id` match via **both** `PreToolUse` hook and `gated_*` wrapper (defense in depth)?
@@ -583,7 +1017,13 @@ Overall: ✓ ALL PASS
 *   `Exercise-3/tools.py` — 3 tool JSON Schemas + mock DB + `_process_refund_impl`
 *   `Exercise-3/gate.py` — `SessionState`, `gated_get_customer`, `gated_process_refund`, `pre_tool_use_gate_hook`, `SDK_HOOKS_EXAMPLE`, `ENFORCEMENT_SPECTRUM`
 *   `Exercise-3/handoff.py` — `HandoffSummary` (5 fields + `is_complete()`), `compile_handoff`, single + multi-concern examples
-*   `Exercise-3/hooks.py` — `handle_subagent_start/stop`, `handle_pre/post_tool_use`, subagent-scoped hooks, `UNIFIED_HOOKS_CONFIG`, `Stop→SubagentStop` auto-conversion
+*   `Exercise-3/hooks.py` — `handle_subagent_start/stop`, `handle_pre/post_tool_use`, subagent-scoped hooks (`SCOPED_*_HANDLERS` + 6 personas), `UNIFIED_HOOKS_CONFIG` + `FDE_UNIFIED_DEPLOYMENT_CONTRACT` (production contract), `Stop→SubagentStop` auto-conversion (`AUTO_CONVERSION_DOC` + `FDE_DECLARATIVE_FRONTMATTERS` 6+chained) — 6-pattern PostToolUse + 6-gate SubagentStop + 6 scoped + 6 auto + unified 6-use-case contract
+*   `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md` — 6 PostToolUse patterns (3 detailed + 3 enterprise), isolation & hub-and-spoke, mandatory vs optional parameter tables — supplement to §6.2/§8/§9
+*   `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md` — 6 SubagentStop completion-gate patterns (3 business: SEC disclosure/MSA/ticket + 3 technical: JSON schema/provenance/pytest) with lifecycle diagram and hook-vs-hook table — supplement to §6.4
+*   `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` — 6 subagent-scoped least-privilege patterns (3 business: $500 procurement vs support / NDA redlining / HR vs directory PII + 3 technical: SQL read-only vs migration / log compression vs fast search / sandbox token injection) + RBAC matrix — supplement to §6.5
+*   `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` — 6 FDE declarative `Stop→SubagentStop` auto-conversion patterns (3 business: SAP/Coupa $10k / legal redline / CRM audit + 3 technical: pytest/ruff / sandbox teardown / schema provenance) + chained YAML + decentralization principle — supplement to §6.6
+*   `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` — **NEW** — Unified `ClaudeCodeOptions(hooks={...})` production deployment contract: 6 holistic use cases (3 business: ERP $500 spend + PO gate / GDPR/HIPAA sanitization + EU residency / SLA-CSAT + 3 technical: OTel APM / context+provenance / sandbox+regression+teardown) + error rollbacks — supplement to §6.7
+*   `Exercise-3/FDE_PERSPECTIVE.md` — Forward Deployed Engineer deployment view: 7 hook categories as enterprise integration points (PreToolUse cost gating, PostToolUse HIPAA/context, SubagentStart OTel/tenant, SubagentStop QA, scoped RBAC, Stop→SubagentStop auto-conversion §6, **unified config contract §7**) with end-to-end patterns and pointers
 *   `Exercise-3/agent.py` — `dispatch_tool`, 3 mocked tests + live Messages API loop
 *   `Exercise-3/handoff_output.json` — generated unified handoff artifact
-*   `CODE_MAPPING_POINTER.md` — quick-lookup table from concept to exact file:line (this document's companion)
+*   `CODE_MAPPING_POINTER.md` — quick-lookup table from concept to exact file:line (this document's companion — now §6b/6d/6e/6f/6g/6h/6i expanded)
