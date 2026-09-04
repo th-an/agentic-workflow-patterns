@@ -313,7 +313,7 @@ code Exercise-3/agent.py:175      # multi-concern parallel
 
 ```
 WORKFLOW_ENFORCEMENT.md              ← narrative + code excerpts — now §6.7 unified contract + §8-9 supplement added
-CODE_MAPPING_POINTER.md               ← this file — table lookup (now 6b/6d/6e/6f/6g/6h/6i expanded)
+CODE_MAPPING_POINTER.md               ← this file — table lookup (now 6b/6d/6e/6f/6g/6h/6i + Exercise-4 expanded)
 Exercise-3/tools.py                   ← TOOLS + mock DB + _process_refund_impl
 Exercise-3/gate.py                    ← SessionState + gates + SDK_HOOKS_EXAMPLE
 Exercise-3/handoff.py                 ← HandoffSummary (5 fields) + examples
@@ -326,4 +326,9 @@ Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md ← NEW — 6 holistic unified `ClaudeCo
 Exercise-3/FDE_PERSPECTIVE.md         ← FDE 7-category deployment view: cost gating, HIPAA/context, OTel/tenant, QA, RBAC, Stop→SubagentStop (§6), unified contract (§7) + end-to-end patterns (companion to §6.7)
 Exercise-3/agent.py                   ← dispatch + 3 tests + live loop
 Exercise-3/handoff_output.json        ← generated unified handoff
+Exercise-4/tools.py                   ← 6 tools: tool_a (epoch+numeric) / tool_b (ISO+English) / tool_c (DD/MM/YYYY+single-char) + aml_check / transfer_funds / process_refund
+Exercise-4/gate.py                    ← SessionState (aml_passed/is_aml_verified) + ENFORCEMENT_SPECTRUM (95% vs 100%)
+Exercise-4/hooks.py                   ← handle_post_tool_use (ISO+English normalisation) + handle_pre_tool_use (threshold $500 + AML) + STATUS_MAP/DD_MM_YYYY_RE + UNIFIED_HOOKS_CONFIG
+Exercise-4/agent.py                   ← dispatch_tool (Pre→impl→Post + _executed proof) + 6 tests (chaos/normalisation/consistent/threshold/AML/combined) + live loop
+Exercise-4/README.md                  ← full architecture, hook directions, verification, exam traps
 ```

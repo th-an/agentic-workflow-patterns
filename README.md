@@ -5,6 +5,7 @@
 | [Exercise-1](Exercise-1/) | Multi-Tool Agent Loop (Messages API) | 45 min |
 | [Exercise-2](Exercise-2/) | Subagent Invocation and Context Passing — Structured Metadata | 50 min |
 | [Exercise-3](Exercise-3/) | Workflow Enforcement and Handoff — Prerequisite Gate for Financial Operations | 60 min |
+| [Exercise-4](Exercise-4/) | Agent SDK Hooks for Normalisation and Policy Enforcement | 60 min |
 
 ## Exercise 1 — Multi-Tool Agent Loop (45 min exercise) — demonstrates the agentic loop lifecycle with Claude Messages API.
 
@@ -112,7 +113,40 @@ python agent.py --live         # live Messages API loop with real gate enforceme
 
 See [Exercise-3/README.md](Exercise-3/README.md) for full architecture, hook semantics, and verification details.
 
+---
+
+## Exercise 4 — Agent SDK Hooks for Normalisation and Policy Enforcement (60 min)
+
+Build Exercise — recreates exam data-format chaos: three MCP tools return dates/statuses in different formats; PostToolUse normalises to canonical, PreToolUse enforces deterministic policy (threshold + AML prerequisite).
+
+**What you'll learn**
+- Distinction `PostToolUse` (after execution, data normalisation) vs `PreToolUse` (before execution, policy enforcement)
+- Why hooks provide deterministic guarantees prompts cannot match (100% vs 95%)
+- How to normalise heterogeneous formats (Unix epoch / ISO 8601 / DD/MM/YYYY + numeric/string/single-char statuses) into consistent schema
+- How to implement threshold-based (`process_refund` > $500 → escalation) and prerequisite-based (`transfer_funds` requires `aml_check` pass) policy via PreToolUse
+- Decision framework: hooks for 100% requirements, prompts for preferences
+
+**Structure**
+- `Exercise-4/tools.py` — 6 tools: `tool_a_lookup` (epoch 1710489600 + 200), `tool_b_lookup` (ISO + active), `tool_c_lookup` (DD/MM/YYYY + S), `aml_check`, `transfer_funds`, `process_refund` — see Step 1 chaos
+- `Exercise-4/gate.py` — `SessionState` (`aml_passed`, `is_aml_verified()`, `record_aml_pass()`), `ENFORCEMENT_SPECTRUM`, `SDK_HOOKS_EXAMPLE`
+- `Exercise-4/hooks.py` — `handle_post_tool_use` (dates→ISO 8601 via type/regex, statuses→English via `STATUS_MAP` + `DD_MM_YYYY_RE`), `handle_pre_tool_use` (threshold ESC + AML prerequisite), `UNIFIED_HOOKS_CONFIG`, `FDE_UNIFIED_DEPLOYMENT_CONTRACT`
+- `Exercise-4/agent.py` — `dispatch_tool` (Pre→impl→Post), 6 verification tests (Step 1 chaos, Step 2 normalisation, Step 3 consistent view, Step 4 refund threshold, Step 5 AML prerequisite, Step 6 combined) + live Messages API loop
+
+**Run**
+```bash
+cd Exercise-4
+python agent.py                # mocked demo — 6 tests, no API key
+pip install anthropic
+export ANTHROPIC_API_KEY="sk-ant-..."
+python agent.py --live         # live Messages API loop — forces all three lookups + blocked refund/transfer
+```
+
+See [Exercise-4/README.md](Exercise-4/README.md) for full architecture, hook directions, and verification details.
+
+---
+
 ## Models
 - Exercise-1: `claude-haiku-4-5-20251001` (2026-08-29)
 - Exercise-2: `claude-haiku-4-5-20251001` (research), `claude-sonnet-4-20250514` (synthesis/coordinator) (2026-08-31)
 - Exercise-3: `claude-haiku-4-5-20251001` (2026-08-31)
+- Exercise-4: `claude-haiku-4-5-20251001` (2026-08-31)
