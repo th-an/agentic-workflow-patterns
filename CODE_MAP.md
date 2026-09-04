@@ -1,0 +1,436 @@
+# CCAR-F Code Map — All Exercises Step → File:Line
+
+> **Purpose:** One-page lookup from exam concept → exact `file:line`. Open with `code <file>:<line>` or Cmd+Click in VS Code. Covers all 4 exercises (Exercises 1–4) — use alongside `WORKFLOW_ENFORCEMENT.md` and `CODE_MAPPING_POINTER.md` (Exercise-3 deep dive).
+
+**How to use:** `file:line` is authoritative implementation. Tables are sorted by exam step order.
+
+---
+
+## 0) Global — Exercise index
+
+| Exercise | Topic | Entry file | Run (mock, no key) |
+|---|---|---|---|
+| 1 | Multi-Tool Agent Loop (Messages API, stop_reason lifecycle) | `Exercise-1/agent_loop.py:1` | `cd Exercise-1 && python agent_loop.py` |
+| 2 | Subagent Invocation & Structured Metadata | `Exercise-2/coordinator.py:1` | `cd Exercise-2 && python coordinator.py` |
+| 3 | Workflow Enforcement & Handoff (Prerequisite Gate) | `Exercise-3/agent.py:1` | `cd Exercise-3 && python agent.py` |
+| 4 | Agent SDK Hooks — Normalisation & Policy Enforcement (Data Chaos) | `Exercise-4/agent.py:1` | `cd Exercise-4 && python agent.py` |
+
+---
+
+## 1) Exercise-1 — Multi-Tool Agent Loop (Messages API) — 6 Steps
+
+### 1a) Tool implementations + JSON Schema (Step 1)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `calculator` impl | `Exercise-1/agent_loop.py:9-15` | `eval` stub |
+| `web_search` impl (stub mock_db) | `Exercise-1/agent_loop.py:17-28` | `France → 68 million`, `Bitcoin → $67,000` |
+| `TOOLS` JSON Schema | `Exercise-1/agent_loop.py:31-60` | `calculator {expression}` + `web_search {query}` |
+| `calculator` input_schema | `Exercise-1/agent_loop.py:35-43` | `expression: string` required |
+| `web_search` input_schema | `Exercise-1/agent_loop.py:48-57` | `query: string` required |
+
+### 1b) Agentic loop lifecycle (Steps 2–6)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| **Step 2** — `client.messages.create` + `max_tokens` + `tools` + `messages` | `Exercise-1/agent_loop.py:79-84` | `model="claude-haiku-4-5-20251001"` |
+| **Step 2** — `for iteration in range(max_iterations)` | `Exercise-1/agent_loop.py:77` | loop driver |
+| **Step 3** — `stop_reason == "tool_use"` branch | `Exercise-1/agent_loop.py:89-110` | append assistant, exec tool, append tool_result |
+| **Step 3** — append assistant `content` (tool_use blocks) | `Exercise-1/agent_loop.py:91` | `messages.append({"role":"assistant","content":response.content})` |
+| **Step 3** — execute `block.name == "calculator"/"web_search"` | `Exercise-1/agent_loop.py:97-100` | dispatch |
+| **Step 3** — append `tool_result` as USER | `Exercise-1/agent_loop.py:104-110` | `{"type":"tool_result","tool_use_id":block.id,"content":result}` |
+| **Step 4** — `stop_reason == "end_turn"` → extract text | `Exercise-1/agent_loop.py:113-116` | `"".join(b.text for b in response.content if b.type=="text")` |
+| **Step 4** — authoritative `stop_reason` check | `Exercise-1/agent_loop.py:85-86` | `print stop_reason + content types` |
+| **Step 5** — sequential multi-tool prompt test | `Exercise-1/agent_loop.py:135` | `"Search for population of France, then calculate 15%"` |
+| **Step 6** — safety cap `MAX_ITERATIONS` | `Exercise-1/agent_loop.py:63,122-124` | `20` fallback only, `stop_reason` is primary |
+| Expected flow (tool_use → tool_use → end_turn) | `Exercise-1/agent_loop.py:135-138` comment | `web_search 68M → calculator 10200000 → end_turn` |
+
+**Data flow:**
+```
+agent_loop.py:31  TOOLS schema
+agent_loop.py:79  client.messages.create(model, max_tokens, tools, messages)
+agent_loop.py:85  stop_reason (authoritative)
+agent_loop.py:89  if tool_use → exec calculator/web_search → tool_result as USER (91/104)
+agent_loop.py:113 if end_turn → final_text (116)
+agent_loop.py:63  MAX_ITERATIONS safety cap only if end_turn never reached
+```
+
+---
+
+## 2) Exercise-2 — Subagent Invocation & Structured Metadata — 6 Steps
+
+### 2a) Step 1 — Hard gate: `allowedTools` must include `Task`/`Agent`
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `COORDINATOR_ALLOWED_TOOLS` | `Exercise-2/coordinator.py:55-60` | `["Read","WebSearch","Task","Agent"]` — Task/Agent required |
+| Task/Agent compat comment | `Exercise-2/coordinator.py:53` | `v2.1.63 rename Task→Agent; include both` |
+| `build_coordinator_options()` | `Exercise-2/coordinator.py:62-80` | verifies `Task`/`Agent` present |
+| Hard-gate assertion | `Exercise-2/coordinator.py:237` | `assert "Task" in allowed or "Agent" in allowed` |
+| Live SDK `ClaudeCodeOptions` shape | `Exercise-2/coordinator.py:75-79` | `allowed_tools=COORDINATOR_ALLOWED_TOOLS, agents={...}` |
+
+### 2b) Step 2 — Scoped subagent definitions (`AgentDefinition`)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `AgentDefinition` dataclass | `Exercise-2/agents.py:26-31` | `description + prompt + tools + model` |
+| `WEB_SEARCH_AGENT` | `Exercise-2/agents.py:35-46` | `tools=["WebSearch","WebFetch"]`, prompt requires `source_url` |
+| `DOCUMENT_ANALYSIS_AGENT` | `Exercise-2/agents.py:49-60` | `tools=["Read","Grep","Glob"]`, requires `page_number` |
+| `SYNTHESIS_AGENT` | `Exercise-2/agents.py:63-73` | `tools=[]` reasoning-only, receives passed context |
+| `AGENT_REGISTRY` | `Exercise-2/agents.py:76-80` | 3 agents registry |
+| SDK triple requirement | `Exercise-2/agents.py:10-12` | comment: `description/prompt/tools` mandatory |
+
+### 2c) Step 3 — Structured output: content vs metadata (`Finding`)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `Finding` dataclass | `Exercise-2/models.py:14-31` | `claim/analysis` vs `source_url/document_name/page_number/confidence/retrieved_by` |
+| `citation()` formatter | `Exercise-2/models.py:33-37` | `[doc, p.N](url)` |
+| `FINDING_JSON_SCHEMA` | `Exercise-2/models.py:78-90` | required: `claim,source_url,document_name,confidence,retrieved_by` |
+| `SynthesisClaim` / `SynthesisReport` | `Exercise-2/models.py:41-55` | final report types |
+| `verify_attribution()` | `Exercise-2/models.py:57-71` | checks `source_url` + `document_name` + `page_number` for `file://` |
+
+### 2d) Step 4 — Pass COMPLETE structured results (no stripping)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| Anti-pattern comment (stripping) | `Exercise-2/coordinator.py:155-158` | `claims_only = [f.claim for f in findings]` = BAD |
+| Correct pass | `Exercise-2/coordinator.py:165` | `findings_json = json.dumps([f.to_dict() for f in findings])` |
+| `mock_synthesis_agent` receives `list[Finding]` | `Exercise-2/coordinator.py:150-184` | preserves all metadata |
+| Live coordinator prompt (paste full JSON) | `Exercise-2/coordinator.py:342-347` | `Task(..., prompt="Synthesize these findings: <PASTE FULL JSON>")` |
+
+### 2e) Step 5 — Verify attribution (every claim → URL + page)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `report.verify_attribution()` call | `Exercise-2/coordinator.py:266-273` | `passed, errors` |
+| Failure demo (stripped → 8 errors) | `Exercise-2/coordinator.py:281-295` + `Exercise-2/TEST_LOGS.md:118-126` | `SynthesisClaim(source_url="")` → 8 errors |
+| Test suite | `Exercise-2/test_two_examples.py` | 2 examples + live sanity |
+| Attribution log proof | `Exercise-2/TEST_LOGS.md:113-114` | `✓ PASS: All claims attributed` |
+
+### 2f) Step 6 — Parallel `Task` invocation (latency = max, not sum)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `run_parallel_research` | `Exercise-2/coordinator.py:189-224` | `asyncio.gather(web, doc)` |
+| Parallel gather | `Exercise-2/coordinator.py:214-217` | `await asyncio.gather(mock_web_search_agent, mock_document_analysis_agent)` |
+| Timing (0.40s vs 0.70s) | `Exercise-2/coordinator.py:219-221` | `max parallel vs sum sequential` |
+| `fork_session` vs parallel Task table | `Exercise-2/README.md:186-193` | independent → parallel, dependent → sequential |
+
+**Data flow:**
+```
+agents.py:35/49  WEB_SEARCH_AGENT + DOCUMENT_ANALYSIS_AGENT (scoped tools)
+coordinator.py:55 COORDINATOR_ALLOWED_TOOLS must include Task/Agent (hard gate)
+coordinator.py:189 run_parallel_research → asyncio.gather (parallel)
+models.py:14     Finding {claim, source_url, document_name, page_number}
+coordinator.py:165 pass COMPLETE findings JSON (no stripping) → mock_synthesis_agent:150
+models.py:57     verify_attribution() → every claim cites URL+page
+```
+
+---
+
+## 3) Exercise-3 — Workflow Enforcement & Handoff — Prerequisite Gate (Task 1.4)
+
+> **Deep-dive mirror:** `CODE_MAPPING_POINTER.md` is the Exercise-3-exhaustive companion (6b/6d/6e/6f/6g/6h/6i + supplements). Pointers below are the exam-step subset; see that file for SDK hooks full surface.
+
+### 3a) Step 1 — Three-tool dependency
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `TOOLS` (get_customer → process_refund) | `Exercise-3/tools.py:62-109` | `TOOLS` schema, `process_refund` desc:93 `Requires prior verification` |
+| Mock DB (verified vs unverified) | `Exercise-3/tools.py:13-19` | `unverified@example.com: verified=False` |
+| `get_customer` / `lookup_order` impl | `Exercise-3/tools.py:31-45` | pure functions |
+| `_process_refund_impl` (only after gate) | `Exercise-3/tools.py:48-57` | `status:refunded`, only called at `gate.py:93-95` |
+
+### 3b) Step 2 — Prerequisite gate (deterministic 0% vs prompt 92%)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `SessionState` tracker | `Exercise-3/gate.py:27-46` | `verified`, `verified_customer_id`, `is_verified():45-46` |
+| `session` singleton | `Exercise-3/gate.py:50` | global |
+| `gated_get_customer` (sets ground truth) | `Exercise-3/gate.py:56-62` | marks verified only if DB `verified=True` |
+| **Primary gate** `gated_process_refund` | `Exercise-3/gate.py:65-95` | `if not session.is_verified(): BLOCKED_BY_PREREQUISITE_GATE:78-84` |
+| Customer-ID match | `Exercise-3/gate.py:87-91` | `CUSTOMER_MISMATCH` |
+| Gate pass → real refund | `Exercise-3/gate.py:93-95` | `_process_refund_impl(...)` |
+| `PreToolUse` SDK hook (same gate) | `Exercise-3/gate.py:145-165` | `decision:block` / `allow` |
+| `ENFORCEMENT_SPECTRUM` (92% vs 100%) | `Exercise-3/gate.py:171-184` | prompt vs programmatic decision rule |
+| Hook config | `Exercise-3/gate.py:109-142` | `SDK_HOOKS_EXAMPLE` |
+| Dispatcher hook simulation | `Exercise-3/agent.py:37-66` | `dispatch_tool:40-46` → `BLOCKED_BY_HOOK` before impl |
+
+**Data flow:**
+```
+tools.py:93   process_refund schema documents Requires prior get_customer
+gate.py:27    SessionState defines ground truth
+gate.py:56    gated_get_customer sets it
+gate.py:65    gated_process_refund checks it before _process_refund_impl
+gate.py:145   pre_tool_use_gate_hook = SDK spell
+agent.py:40   dispatch_tool simulates hook → blocks before gated_process_refund
+tools.py:48   _process_refund_impl unreachable when blocked
+```
+
+### 3c) Step 3 — 8% vs 0% bypass test
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `test_gate_blocks_bypass` | `Exercise-3/agent.py:72-136` | model skips, gate blocks, recovery succeeds |
+| Bypass attempt | `Exercise-3/agent.py:91-95` | `process_refund` without prior `get_customer` |
+| Block detection | `Exercise-3/agent.py:99-107` | `BLOCKED_BY_PREREQUISITE_GATE` / `BLOCKED_BY_HOOK` |
+| Forced recovery | `Exercise-3/agent.py:118-133` | `get_customer → is_verified → retry → refunded` |
+| Live loop | `Exercise-3/agent.py:315-371` | `run_live_loop:340-363` real model |
+
+### 3d) Step 4 — Structured handoff (5 fields, no transcript)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| Header constraint | `Exercise-3/handoff.py:1-16` | human has ONLY handoff |
+| `HandoffSummary` schema | `Exercise-3/handoff.py:25-34` | 5 fields + `concerns[]` |
+| `is_complete()` validation | `Exercise-3/handoff.py:36-55` | `len≥20`, placeholder check, `refund_amount≥0` |
+| `compile_handoff` factory | `Exercise-3/handoff.py:64-81` | requires all 5 |
+| Single/multi examples | `Exercise-3/handoff.py:87-148` | `ORD-5001 $199.99`, 3 concerns `$498.99` |
+| `SubagentStop` validates handoff | `Exercise-3/hooks.py:58-79` + `Exercise-3/agent.py:167-172,273` | `decision:block` if missing `customer_id`/`recommended_action` |
+
+Field → line:
+```
+customer_id          handoff.py:39
+conversation_summary handoff.py:41  len≥20 + no todo/placeholder
+root_cause_analysis  handoff.py:43
+refund_amount        handoff.py:45-46  ≥0; null if N/A
+recommended_action   handoff.py:48
+concerns[]           handoff.py:33,143
+```
+
+### 3e) Step 5 — Multi-concern: decompose + parallel + unified handoff
+
+| Concept | Pointer | Note |
+|---|---|---|
+| User message (3 concerns) | `Exercise-3/agent.py:184-190` | return ORD-5001 + dispute ORD-5003 + address 123 New St |
+| Decomposition list | `Exercise-3/agent.py:194-201` | `[return, billing_dispute, account_update]` |
+| Parallel gather (shared verified) | `Exercise-3/agent.py:211-223` | `asyncio.gather(get_customer, lookup_order×2)` |
+| Timing (max vs sum) | `Exercise-3/agent.py:224` | `0.15s parallel vs 0.45s sequential` |
+| Gate-passed refund | `Exercise-3/agent.py:232-234` | `process_refund CUST-1001 199.99` passes |
+| Handoff verification (all 3) | `Exercise-3/agent.py:249-258` | `ORD-5001 + ORD-5003 + 123 New St + concerns==3` |
+| Failure message | `Exercise-3/agent.py:267` | omitted concern → poor experience |
+
+For SDK hooks full surface (PreToolUse/PostToolUse/SubagentStart/SubagentStop/scoped/Stop→SubagentStop/unified config, 6 patterns each) → `CODE_MAPPING_POINTER.md:6` + `WORKFLOW_ENFORCEMENT.md:6` + `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md` + `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md` + `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` + `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` + `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` + `Exercise-3/FDE_PERSPECTIVE.md`.
+
+---
+
+## 4) Exercise-4 — Agent SDK Hooks for Normalisation & Policy Enforcement (Data Chaos) — Your Prompt
+
+> **Exam scenario:** Without normalisation, model must interpret 3 date formats + 3 status representations → inconsistent parsing across iterations. `PostToolUse` canonicalises before model sees; `PreToolUse` enforces deterministic policy before execution.
+
+### 4a) Step 1 — Three chaos MCP tools (distinct date + status formats)
+
+**Starter code → Python mapping:**
+
+| Starter (JS) | Python impl | Pointer | Note |
+|---|---|---|---|
+| `function toolAHandler(){ return { customer_id:"C-001", created_at:1710489600, status:200 }}` | `tool_a_handler(customer_id="C-001")` | `Exercise-4/tools.py:32-41` | `created_at=1710504000` epoch seconds (`int`), `status=200` numeric, `source="ToolA"` |
+| `function toolBHandler(){ return { order_id:"ORD-42", created_at:"2024-03-15T12:00:00Z", status:"active" }}` | `tool_b_handler(order_id="ORD-42")` | `Exercise-4/tools.py:43-51` | `created_at="2024-03-15T12:00:00Z"` ISO 8601 (`str` with `T`), `status="active"` English |
+| `function toolCHandler(){ return { shipment_id:"SHP-7", created_at:"15/03/2024", status:"S" }}` | `tool_c_handler(shipment_id="SHP-7")` | `Exercise-4/tools.py:53-61` | `created_at="15/03/2024"` DD/MM/YYYY (`/` 3 parts), `status="S"` single-char |
+
+| Concept | Pointer | Note |
+|---|---|---|
+| Structured object has `created_at` + `status` | `Exercise-4/tools.py:32-61` each handler | asserts in `agent.py:98-129`: A=`int`+`int`, B=`ISO`+`active`, C=`DD/MM/YYYY`+`len==1` |
+| Raw chaos proof (bypasses hooks) | `Exercise-4/agent.py:99-102` | `from tools import tool_a/b/c_handler` direct calls |
+| `TOOLS` chaos declarations | `Exercise-4/tools.py:102-129` | `tool_a_lookup` epoch+numeric desc, `tool_b_lookup` ISO+English, `tool_c_lookup` DD/MM/YYYY+single-char |
+| `TOOL_IMPL` dispatch table | `Exercise-4/tools.py:166-173` | lambda wraps handlers |
+| Policy tools (threshold + prerequisite) | `Exercise-4/tools.py:131-163` | `aml_check` (prerequisite), `transfer_funds` (gated), `process_refund` (threshold $500) |
+| `aml_check_impl` (chaos date) | `Exercise-4/tools.py:77-86` | `created_at=1710504000` epoch, `status="pass"` — also normalised by PostToolUse |
+| `transfer_funds_impl` / `_process_refund_impl` | `Exercise-4/tools.py:67-96` | real effects only after PreToolUse allow |
+
+**Nudge → code:** Each tool returns structured object with at least `created_at` + `status` in own format (`tools.py:32,43,53`).
+
+### 4b) Step 2 — PostToolUse normalisation (after execution, before model)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `STATUS_MAP` | `Exercise-4/hooks.py:49-69` | `200→active, 404→not_found, S→shipped, P→pending, A→active, X→not_found, + pass-through active/pending/shipped` |
+| `DD_MM_YYYY_RE` | `Exercise-4/hooks.py:71` | `re.compile(r"^\d{2}/\d{2}/\d{4}$")` |
+| `_normalise_date` (epoch→ISO, DD/MM/YYYY→ISO, canonical Z) | `Exercise-4/hooks.py:73-102` | `datetime.fromtimestamp(*1000).isoformat().replace("+00:00","Z")` + `datetime(year,month,day,12,0,0,tz=UTC)` |
+| `_normalise_status` (numeric/single-char→English) | `Exercise-4/hooks.py:104-116` | `STATUS_MAP[str(value).strip()]` |
+| `handle_post_tool_use` (main hook) | `Exercise-4/hooks.py:118-175` | iterates `created_at/date/timestamp/updated_at` + `status`, returns `{"updatedToolOutput": json.dumps(normalised), "_normalised_dict": normalised}` |
+| Records AML pass after execution | `Exercise-4/hooks.py:164-169` | `if tool_name=="aml_check" and status=="pass" → session.record_aml_pass(cid, check_id)` |
+| `SessionState` AML fields | `Exercise-4/gate.py:23-49` | `aml_passed, aml_customer_id, is_aml_verified():36-37, record_aml_pass():39-42` |
+| `UNIFIED_HOOKS_CONFIG` PostToolUse | `Exercise-4/hooks.py:250-255` | `PostToolUse` matcher `tool_a/b/c_lookup` + `aml_check` |
+| `SDK_HOOKS_EXAMPLE` PostToolUse | `Exercise-4/gate.py:87-95` | same 4 matchers |
+| `ENFORCEMENT_SPECTRUM` (100% vs 95%) | `Exercise-4/gate.py:62-81` | `PostToolUse normalises heterogenous (100%) vs prompt 92-95%` |
+
+**JS starter equivalent (in docstring):**
+```
+hooks.py:118-134  if typeof created_at=="number" → new Date(created_at*1000).toISOString()
+                 else if DD/MM/YYYY match → new Date(`${year}-${month}-${day}`).toISOString()
+                 statusMap[status] → normalised.status
+                 return {updatedToolOutput: normalised}
+```
+
+**Data flow:**
+```
+tools.py:32-61  raw chaos (epoch/ISO/DD/MM/YYYY + 200/active/S)
+hooks.py:73     _normalise_date detects typeof int vs regex /^\d{2}\/\d{2}\/\d{4}$/ vs "T" in string
+hooks.py:49     _normalise_status via STATUS_MAP
+hooks.py:118    handle_post_tool_use (PostToolUse) → updatedToolOutput BEFORE model sees
+gate.py:39      session.record_aml_pass (PostToolUse records after execution, before next PreToolUse)
+```
+
+### 4c) Step 3 — Consistent model view (query forces all three tools)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| Prompt forcing all three | `Exercise-4/agent.py:203-204` | `"Look up customer C-001, find their order ORD-42, and check shipment SHP-7 status."` |
+| `dispatch_tool` normalises before return | `Exercise-4/agent.py:65-81` | `post = handle_post_tool_use(...); if updatedToolOutput → result = _normalised_dict` |
+| Model sees ONLY canonical | `Exercise-4/agent.py:216` | `print model sees created_at + status` all `T` + `len>1` English |
+| Verification invariant | `Exercise-4/agent.py:218-220` | `all_iso = all("T" in) ; all_readable = all(len>1 and in (active,pending,shipped,not_found,error))` |
+| No day/month confusion | `Exercise-4/agent.py:221` | `DD/MM/YYYY → YYYY-MM-DD ISO` (`15/03/2024 → 2024-03-15T12:00:00Z`) |
+| Test harness | `Exercise-4/agent.py:193-231` | `test_step3_consistent_model_view` |
+| Raw vs canonical check | `Exercise-4/agent.py:172-181` | `if "1710489600" in a_created or c_status=="S" → FAIL` |
+
+### 4d) Step 4 — PreToolUse threshold gate: `process_refund > $500` → escalation (before execution)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `REFUND_THRESHOLD` | `Exercise-4/hooks.py:181` | `500.0` |
+| `handle_pre_tool_use` threshold branch | `Exercise-4/hooks.py:208-222` | `if tool_name=="process_refund" and amount>500 → decision:block → ESC-{timestamp}` |
+| Returns SDK shape | `Exercise-4/hooks.py:217-222` | `{"decision":"block","reason":"Refund exceeds $500...","blocked":True}` |
+| Audit log | `Exercise-4/hooks.py:215-216` | `session.refund_escalations + tool_call_log blocked:true` |
+| Dispatcher blocks before impl | `Exercise-4/agent.py:42-55` | `if decision:block → return BLOCKED_BY_HOOK + _executed:false` (tool NEVER executes) |
+| Exam trap (PostToolUse cannot block) | `Exercise-4/gate.py:79` + `Exercise-4/hooks.py:199-202` | by then action already occurred |
+| Test harness | `Exercise-4/agent.py:237-267` | `test_step4_refund_threshold:750 blocked, 200 allowed` |
+| `_tool_exec_count` proof | `Exercise-4/agent.py:61, 252-257` | `count==0` when blocked, `count==1` when allowed |
+| `UNIFIED_HOOKS_CONFIG` PreToolUse | `Exercise-4/hooks.py:245-249` | `matcher process_refund` |
+
+**JS starter equivalent:**
+```
+hooks.py:183-192  if toolName=="process_refund" && amount>500 → {blocked:true, message:"Refund exceeds $500... Reference: ESC-" + Date.now()}
+```
+
+### 4e) Step 5 — PreToolUse prerequisite gate: `transfer_funds` requires `aml_check` pass (session-scoped, 100% vs 95%)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `SessionState.is_aml_verified()` | `Exercise-4/gate.py:36-37` | `aml_passed and aml_customer_id is not None` |
+| `record_aml_pass` | `Exercise-4/gate.py:39-42` | called from PostToolUse after aml_check pass |
+| `handle_pre_tool_use` AML branch | `Exercise-4/hooks.py:225-235` | `if transfer_funds and !is_aml_verified() → COMPLIANCE BLOCK` |
+| `aml_check` always allowed | `Exercise-4/hooks.py:238` | prerequisite source; PostToolUse records result |
+| Dispatcher block | `Exercise-4/agent.py:42-55` | same path as threshold |
+| Test harness (blocked without AML, allowed after) | `Exercise-4/agent.py:269-312` | `transfer_funds (no AML) blocked → aml_check C-001 pass → is_aml_verified True → transfer allowed` |
+| `ENFORCEMENT_SPECTRUM` AML (95% vs 100%) | `Exercise-4/gate.py:70-73` | `prompt Always run aml_check 95% vs hook 0% failure — single missed = legal penalty` |
+| Live loop | `Exercise-4/agent.py:413-461` | forces all three lookups + blocked refund/transfer |
+
+**JS starter equivalent:**
+```
+hooks.py:193-197  amlState={passed:false}; if toolName=="transfer_funds" && !amlState.passed → {blocked:true, message:"COMPLIANCE BLOCK ... Run aml_check first."}
+                 // PostToolUse on aml_check: if result.status=="pass" → amlState.passed=true
+```
+
+### 4f) Step 6 — Combined verification: blocked never executed, allowed after prerequisites
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `dispatch_tool` Pre→impl→Post pipeline | `Exercise-4/agent.py:42-83` | `handle_pre_tool_use → TOOL_IMPL → handle_post_tool_use → _executed flag` |
+| `_tool_exec_count` invariant | `Exercise-4/agent.py:40-41,61` | increments only if PreToolUse allows |
+| `test_step6_combined_verification` | `Exercise-4/agent.py:314-363` | `750 blocked + 200 allowed + no-AML blocked + after-AML allowed` + `exec_count {process_refund:1, transfer_funds:1}` |
+| `test_decision_framework` | `Exercise-4/agent.py:365-374` | verifies `ENFORCEMENT_SPECTRUM` documents hooks 100% vs prompts prefs |
+| Live Messages API loop | `Exercise-4/agent.py:413-461` | `Look up C-001 ORD-42 SHP-7 + refund 750 + transfer 10000` → hooks enforce live |
+| Verification artifact | `Exercise-4/TEST_DATA.md` + `Exercise-4/TEST_DATA_ALL_CALLS.json` | canned hook outputs |
+
+### 4g) Hook direction decision table (exam trap)
+
+| Requirement | Correct hook | Why | Pointer |
+|---|---|---|---|
+| Normalise heterogeneous dates/statuses | `PostToolUse` | transforms **after** execution, before model sees via `updatedToolOutput` | `Exercise-4/hooks.py:118` |
+| Enforce refund threshold / AML prerequisite | `PreToolUse` | blocks **before** execution via `decision:block` | `Exercise-4/hooks.py:183` |
+| Using PostToolUse to block policy | **Wrong** — by then tool already executed | exam distractor | `Exercise-4/gate.py:79-80` |
+| Using PreToolUse to transform view | **Wrong** — nothing to transform yet | exam distractor | `Exercise-4/hooks.py:118` vs `183` |
+
+**Decision framework:**
+```
+gate.py:62   ENFORCEMENT_SPECTRUM: hooks 100% (deterministic, code gates) vs prompts 92-95% (probabilistic)
+gate.py:70   Use hooks for 100% requirements: regulatory/AML, financial/$500, security, schema
+gate.py:70   Use prompts for preferences: tone, ordering, phrasing
+README.md:129 Rule: If requirement demands 100% (compliance/financial/schema), hooks are ONLY correct
+```
+
+---
+
+## 5) Cross-Exercise — Supplements & Verification
+
+| Artifact | Pointer | Use |
+|---|---|---|
+| `WORKFLOW_ENFORCEMENT.md` | `WORKFLOW_ENFORCEMENT.md:1-657+` | narrative + code excerpts §1-9 |
+| `CODE_MAPPING_POINTER.md` | `CODE_MAPPING_POINTER.md:1-334` | Exercise-3 exhaustive hook tables 6b-6i |
+| `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md` | `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md:1-6` | 6 PostToolUse patterns + isolation + mandatory/optional params |
+| `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md` | `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md:1-7` | 6 SubagentStop QA gates |
+| `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` | `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md:1-5` | 6 scoped least-privilege patterns + RBAC matrix |
+| `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` | `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md:1-5` | 6 FDE Stop→SubagentStop declarative gates + chaining |
+| `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` | `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md:1-6` | 6 unified `ClaudeCodeOptions(hooks={...})` holistic lifecycles |
+| `Exercise-3/FDE_PERSPECTIVE.md` | `Exercise-3/FDE_PERSPECTIVE.md:1-7` | 7 hook categories as enterprise integration points |
+| `Exercise-4/DETAILED_REPORT_2000.md` | `Exercise-4/DETAILED_REPORT_2000.md` | 2000-word exam report |
+| `Exercise-4/TEST_DATA_FULL.md` | `Exercise-4/TEST_DATA_FULL.md` | full hook execution logs |
+
+---
+
+## 6) Run & Verify — All exercises
+
+| Command | File:Line | Expected |
+|---|---|---|
+| `cd Exercise-1 && python agent_loop.py` | `Exercise-1/agent_loop.py:126-138` | `TOOLS=[calculator,web_search]`; mocked flow search→calculate→end_turn |
+| `cd Exercise-2 && python coordinator.py` | `Exercise-2/coordinator.py:356-360` | 4 claims PASS attribution + parallel 0.40s vs 0.70s |
+| `cd Exercise-3 && python agent.py` | `Exercise-3/agent.py:281-310` `run_demo()` | 3 PASS: gate blocks bypass, handoff 5 fields, multi-concern 3/3 |
+| `cd Exercise-4 && python agent.py` | `Exercise-4/agent.py:380-407` `run_demo()` | 7 PASS: chaos + normalisation + consistent + threshold + AML + combined + framework |
+| `cd Exercise-1 && python agent_loop.py --live` / `Exercise-2/coordinator.py --live` / `Exercise-3/agent.py --live` / `Exercise-4/agent.py --live` | `...:run_live_loop` | real `ANTHROPIC_API_KEY` → gate/normalisation enforced with model (see `WORKFLOW_ENFORCEMENT.md:6` live diagrams) |
+
+**Quick open in VS Code:**
+```bash
+code WORKFLOW_ENFORCEMENT.md CODE_MAP.md CODE_MAPPING_POINTER.md
+
+# Exercise-1
+code Exercise-1/agent_loop.py:31    # TOOLS
+code Exercise-1/agent_loop.py:79    # messages.create
+code Exercise-1/agent_loop.py:89    # stop_reason tool_use branch
+
+# Exercise-2
+code Exercise-2/models.py:14        # Finding (content vs metadata)
+code Exercise-2/agents.py:35        # WEB_SEARCH_AGENT
+code Exercise-2/coordinator.py:55   # allowedTools Task/Agent gate
+code Exercise-2/coordinator.py:189  # parallel gather
+
+# Exercise-3
+code Exercise-3/gate.py:65          # prerequisite gate
+code Exercise-3/handoff.py:25       # HandoffSummary
+code Exercise-3/hooks.py:58         # SubagentStop
+
+# Exercise-4 — data chaos (your prompt)
+code Exercise-4/tools.py:32         # tool_a_handler epoch+numeric
+code Exercise-4/tools.py:43         # tool_b_handler ISO+English
+code Exercise-4/tools.py:53         # tool_c_handler DD/MM/YYYY+single-char
+code Exercise-4/hooks.py:118        # PostToolUse normalisation (ISO+English)
+code Exercise-4/hooks.py:183        # PreToolUse threshold+AML gates
+code Exercise-4/gate.py:23          # SessionState AML
+code Exercise-4/agent.py:92         # Step 1 chaos test
+code Exercise-4/agent.py:42         # dispatch Pre→impl→Post
+```
+
+---
+
+## Artifact Graph
+
+```
+WORKFLOW_ENFORCEMENT.md                  ← narrative + code excerpts §1-9 (now §6.7 unified contract)
+CODE_MAP.md                              ← this file — all-exercises step→file:line (1 global table + 4 exercises)
+CODE_MAPPING_POINTER.md                  ← Exercise-3 exhaustive hook tables 6b-6i (kept, companion)
+Exercise-1/agent_loop.py                 ← TOOLS + calculator/web_search + loop (stop_reason + tool_result + end_turn) + MAX_ITERATIONS
+Exercise-2/models.py                     ← Finding / SynthesisReport / FINDING_JSON_SCHEMA / verify_attribution()
+Exercise-2/agents.py                     ← WEB_SEARCH_AGENT, DOCUMENT_ANALYSIS_AGENT, SYNTHESIS_AGENT, AGENT_REGISTRY
+Exercise-2/coordinator.py                ← allowedTools gate + parallel asyncio.gather + synthesis + verification
+Exercise-3/tools.py                      ← TOOLS + mock DB + _process_refund_impl
+Exercise-3/gate.py                       ← SessionState + gates + ENFORCEMENT_SPECTRUM (92% vs 100%)
+Exercise-3/handoff.py                    ← HandoffSummary (5 fields) + examples
+Exercise-3/hooks.py                      ← all hook handlers + UNIFIED_HOOKS_CONFIG + FDE Declarative Frontmatters
+Exercise-3/agent.py                      ← dispatch + 3 tests + live loop
+Exercise-4/tools.py                      ← 6 tools: tool_a (epoch+numeric) / tool_b (ISO+English) / tool_c (DD/MM/YYYY+single-char) + aml_check/transfer_funds/process_refund ← YOUR PROMPT
+Exercise-4/hooks.py                      ← PostToolUse (STATUS_MAP+DD_MM_YYYY_RE+updatedToolOutput) + PreToolUse (threshold $500+AML) + UNIFIED_HOOKS_CONFIG
+Exercise-4/gate.py                       ← SessionState (aml_passed/is_aml_verified) + ENFORCEMENT_SPECTRUM (95% vs 100%)
+Exercise-4/agent.py                      ← dispatch_tool (Pre→impl→Post+_executed proof) + 6 tests (chaos/normalisation/consistent/threshold/AML/combined) + live loop
+```
+
