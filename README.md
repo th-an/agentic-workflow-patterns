@@ -6,7 +6,8 @@
 | [Exercise-2](Exercise-2/) | Subagent Invocation and Context Passing — Structured Metadata | 50 min |
 | [Exercise-3](Exercise-3/) | Workflow Enforcement and Handoff — Prerequisite Gate for Financial Operations | 60 min |
 | [Exercise-4](Exercise-4/) | Agent SDK Hooks for Normalisation and Policy Enforcement | 60 min |
-| [Task Decomposition](Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md) | Task Decomposition Strategies — Fixed Sequential Pipelines vs Dynamic Adaptive + Attention Dilution | — |
+| [Exercise-5](Exercise-5/) | Multi-Pass Code Review Pipeline — Attention Dilution Build Exercise | 60 min |
+| [Task Decomposition](Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md) | Task Decomposition Strategies — Fixed Sequential Pipelines vs Dynamic Adaptive + Attention Dilution (supplement) | — |
 
 > **New:** Task Decomposition Strategies — see `WORKFLOW_ENFORCEMENT.md:11` + `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` + `CODE_MAP.md:5A`. Two patterns (fixed pipeline / prompt chaining vs dynamic adaptive) and the attention dilution multi-pass fix (per-file local + cross-file integration). Practice scenario answer **D** (A is partial — batching without integration misses cross-file). Exam traps: larger context window ≠ fix, stronger prompt ≠ fix, single-pass ≠ multi-pass.
 
@@ -149,8 +150,40 @@ See [Exercise-4/README.md](Exercise-4/README.md) for full architecture, hook dir
 
 ---
 
+## Exercise 5 — Multi-Pass Code Review Pipeline (60 min)
+
+Build Exercise — recreates exam 14-file attention dilution: single-pass baseline (diluted, contradictory) vs multi-pass (per-file local + cross-file integration) structural fix.
+
+**What you'll learn**
+- Why attention dilution produces inconsistent depth across files in single-pass reviews
+- How multi-pass architecture (per-item + cross-item) solves the structural attention allocation problem
+- The difference between fixed sequential pipelines and dynamic adaptive decomposition
+- Why batching without a cross-file integration pass still misses cross-cutting issues
+- How to identify attention dilution artefacts: same pattern flagged in one file, approved in another
+- Create a code review agent that accepts a directory path containing at least 10 source files
+
+**Structure**
+- `Exercise-5/pipeline.py` — 6 steps: `load_codebase` (14 files, 10+ threshold) + `single_pass_review` (diluted baseline) + `per_file_review` (structured `FileReview{fileName, issues[{line, severity, description}], bugCount}`) + `cross_file_pass` (data flow, API consistency, pattern) + `compare_results` (std dev + drop-off) + `find_contradictions` (forEach File_03 vs File_11) + `extract_import_graph`/`find_duplicate_patterns` + live Messages API loop
+- `Exercise-5/sample_codebase/` — 14 TypeScript files (`File_01.ts`–`File_14.ts`) with mixed good/bugs + repeated patterns: `forEach` in `File_03`/`File_11`/`File_14`, SQL injection in `File_04/10/11/12/13/14`, null pointers in `File_01/03/06/10/11/12/13/14`, import chains for cross-file data flow (`File_12 .data` vs `File_14 .value`)
+- `Exercise-5/comparison_output.json` — generated artifact after `python pipeline.py` (single + per-file + cross-file + stats + contradictions)
+
+**Run**
+```bash
+cd Exercise-5
+python pipeline.py                # mocked demo — all 6 steps, no API key (deterministic artefacts)
+pip install anthropic
+export ANTHROPIC_API_KEY="sk-ant-..."
+python pipeline.py --live         # live Messages API — forces real review with same 6 steps
+python pipeline.py --dir ./sample_codebase --live  # custom directory
+```
+
+See [Exercise-5/README.md](Exercise-5/README.md) for full architecture, step-by-step nudges/guidance/starters, and verification details.
+
+---
+
 ## Models
 - Exercise-1: `claude-haiku-4-5-20251001` (2026-08-29)
 - Exercise-2: `claude-haiku-4-5-20251001` (research), `claude-sonnet-4-20250514` (synthesis/coordinator) (2026-08-31)
 - Exercise-3: `claude-haiku-4-5-20251001` (2026-08-31)
 - Exercise-4: `claude-haiku-4-5-20251001` (2026-08-31)
+- Exercise-5: `claude-haiku-4-5-20251001` (mocked), `claude-sonnet-4-20250514` (live when `--live`) (2026-09-07)

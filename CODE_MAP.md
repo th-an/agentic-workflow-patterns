@@ -1,6 +1,6 @@
 # CCAR-F Code Map — All Exercises Step → File:Line
 
-> **Purpose:** One-page lookup from exam concept → exact `file:line`. Open with `code <file>:<line>` or Cmd+Click in VS Code. Covers all 4 exercises (Exercises 1–4) — use alongside `WORKFLOW_ENFORCEMENT.md` and `CODE_MAPPING_POINTER.md` (Exercise-3 deep dive).
+> **Purpose:** One-page lookup from exam concept → exact `file:line`. Open with `code <file>:<line>` or Cmd+Click in VS Code. Covers all 5 exercises (Exercises 1–5) — use alongside `WORKFLOW_ENFORCEMENT.md` and `CODE_MAPPING_POINTER.md` (Exercise-3 deep dive).
 
 **How to use:** `file:line` is authoritative implementation. Tables are sorted by exam step order.
 
@@ -14,6 +14,7 @@
 | 2 | Subagent Invocation & Structured Metadata | `Exercise-2/coordinator.py:1` | `cd Exercise-2 && python coordinator.py` |
 | 3 | Workflow Enforcement & Handoff (Prerequisite Gate) | `Exercise-3/agent.py:1` | `cd Exercise-3 && python agent.py` |
 | 4 | Agent SDK Hooks — Normalisation & Policy Enforcement (Data Chaos) | `Exercise-4/agent.py:1` | `cd Exercise-4 && python agent.py` |
+| 5 | Multi-Pass Code Review Pipeline — Attention Dilution Build Exercise | `Exercise-5/pipeline.py:1` | `cd Exercise-5 && python pipeline.py` |
 
 ---
 
@@ -353,7 +354,105 @@ README.md:129 Rule: If requirement demands 100% (compliance/financial/schema), h
 
 ---
 
-## 5) Cross-Exercise — Supplements & Verification
+## 5) Exercise-5 — Multi-Pass Code Review Pipeline — Attention Dilution Build Exercise (60 min)
+
+> **Exam scenario:** 14-file single-pass baseline (diluted, contradictory forEach File_03 vs File_11) vs multi-pass structural fix (per-file local full attention + cross-file integration that batching alone misses). Same model, better architecture — not better prompts, not larger window. See `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:1-11` deep dive + `WORKFLOW_ENFORCEMENT.md:11`.
+
+### 5a) Step 1 — loadCodebase (10+ files threshold)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `load_codebase(dir_path: str) -> dict[str, str]` | `Exercise-5/pipeline.py:56-94` | Sorted `.ts`/`.js` scan, 10+ threshold, repeated-pattern scan via `find_duplicate_patterns` |
+| Starter `loadCodebase(dirPath: string): Promise<Map>` (JS) | `Exercise-5/pipeline.py:61-72` docstring | `fs.readdirSync + filter .ts/.js + Map.set + console.log Loaded N` |
+| Sample codebase 14 files | `Exercise-5/sample_codebase/File_01.ts:1`–`File_14.ts:1` (14 files, 17–34 lines each) | Mixed good/bugs + repeated `forEach` in `File_03`/`File_11`/`File_14`, SQL injection in `File_04/10/11/12/13/14` |
+| 10+ threshold check | `Exercise-5/pipeline.py:84-88` | `if len<10: warn` else `✓ Scale threshold met` |
+| Repeated pattern for contradiction test | `Exercise-5/pipeline.py:89-92` + `108-121` | `find_duplicate_patterns` scans `.forEach` + SQL injection |
+
+### 5b) Step 2 — singlePassReview (baseline demonstrates dilution)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `single_pass_review(codebase, use_live, client)` | `Exercise-5/pipeline.py:149-214` | ONE prompt concatenates all files `=== name ===\ncontent` join, `max_tokens: 4096` |
+| Starter `singlePassReview(codebase: Map): Promise<ReviewResult[]>` (JS) | `Exercise-5/pipeline.py:154-167` docstring | `Array.from(entries).map(=== name ===).join + client.messages.create(claude-sonnet-5)` |
+| Mocked dilution artefact `MOCKED_SINGLE_PASS_ISSUES` | `Exercise-5/pipeline.py:123-147` | `File_01-05: 3-4 issues detailed`, `File_06-09: 1-2 moderate`, `File_10-14: 0-1 superficial` (misses `File_10` SQLi/null + secret, `File_11` forEach) |
+| Contradiction: forEach flagged early only | `Exercise-5/pipeline.py:123-147` (`File_03` flagged, `File_11/14` approved) | Exam `forEach` File 3 vs File 11 — `find_contradictions:543` detects |
+| Early vs late symptom check | `Exercise-5/pipeline.py:208-211` | `early 3.0 vs late 0.8 (drop 2.2, 73%) → dilution observable` |
+| Live path | `Exercise-5/pipeline.py:190-201` | Joins `all_code` + `messages.create` → `parse JSON array of {fileName, issues}` |
+
+### 5c) Step 3 — perFileReview (local passes, consistent depth, structured)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `FileReview` / `Issue` dataclass | `Exercise-5/pipeline.py:27-53` | `FileReview{fileName, issues[Issue{line, severity, description, category}], bugCount}` structured |
+| `per_file_review(codebase, use_live, client)` | `Exercise-5/pipeline.py:261-342` | ONE prompt per file `=== name ===\ncontent`, `max_tokens: 2048`, `JSON {issues[{line, severity, description}]}` |
+| Starter `perFileReview` + `interface FileReview` (JS) | `Exercise-5/pipeline.py:266-286` docstring | `for (const [name, content] of codebase) { client.messages.create(... "Return JSON with issues array") }` |
+| Mocked consistent findings `MOCKED_PER_FILE_ISSUES` | `Exercise-5/pipeline.py:217-259` | `File_01-14: 3-4 each` — `File_10` SQLi+null+auth, `File_11` forEach+SQLi+null, `File_14` data flow+SQLi+null+forEach |
+| Per-file full attention (nudge) | `Exercise-5/pipeline.py:314-327` | Each file gets full budget → `File_14 4 ≈ File_01 3` no drop-off |
+| Consistency std dev | `Exercise-5/pipeline.py:326` | `avg 3.1, sd 0.26` (mocked multi-pass low) vs single-pass `sd 1.08` — lower = consistent |
+| Live path | `Exercise-5/pipeline.py:307-318` | Loop over sorted files, `messages.create` per file → `json.loads(text)` → `FileReview` |
+
+### 5d) Step 4 — crossFilePass (integration pass — what batching misses)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `CrossFileIssue` dataclass | `Exercise-5/pipeline.py:58-66` | `{type: data_flow|api_consistency|pattern_inconsistency|import_chain, description, files[], severity}` |
+| `cross_file_pass(codebase, per_file_results, ...)` | `Exercise-5/pipeline.py:371-436` | Builds `summary` + `extract_import_graph` → integration prompt → `CrossFileIssue[]` |
+| Starter `crossFilePass(codebase, perFileResults): Promise<CrossFileIssue[]>` (JS) | `Exercise-5/pipeline.py:376-389` docstring | `summary = perFileResults.map(bugCount+desc).join + extractImportGraph + messages.create(Check for: data flow, API consistency, pattern)` |
+| `extract_import_graph` helper | `Exercise-5/pipeline.py:96-111` | Regex `import.*from` / `require` → `dict[file, imports]` |
+| `MOCKED_CROSS_FILE_ISSUES` (6 issues) | `Exercise-5/pipeline.py:344-369` | `pattern_inconsistency` forEach `File_03/11/14`, `data_flow` `.value vs .data` `File_12/14`, `api_consistency` silent catch vs throw `File_06/08/14`, param order `File_13/07`, `import_chain` db hotspot `File_04`, null propagation `File_01/03/11/13/14` |
+| Exam trap: batching without integration | `Exercise-5/pipeline.py:433-435` | `6 cross-file issues — invisible to per-file local passes alone` |
+
+### 5e) Step 5 — compareResults (quantitative proof structural fix)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `compare_results(single_pass, multi_pass) -> dict` | `Exercise-5/pipeline.py:443-501` | Per-file table + `total 25 vs 43 (+72%)` + `mean 1.79 vs 3.07` + `std dev 1.08 vs 0.26` |
+| Starter `compareResults(singlePass, multiPass)` (JS) | `Exercise-5/pipeline.py:448-461` docstring | `console.log per file + stdDev(spCounts) vs stdDev(mpCounts)` |
+| Drop-off analysis early vs late | `Exercise-5/pipeline.py:478-488` | `early 3.0→late 0.8 drop 2.2 (73%)` vs multi `early 3.0→late 3.2 drop -0.2 → disappears` |
+| `std_dev(values)` helper | `Exercise-5/pipeline.py:116-121` | `sqrt(mean((x-mean)^2))` |
+| Proof message | `Exercise-5/pipeline.py:493-497` | `✓ Multi-pass sd 0.26 < single 1.08 — same model, better architecture` |
+
+### 5f) Step 6 — findContradictions (artefacts Document)
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `find_contradictions(results, codebase) -> list[str]` | `Exercise-5/pipeline.py:543-611` | Scans `find_duplicate_patterns` → flagged in early but approved in late |
+| Starter `findContradictions(results, codebase): string[]` (JS) | `Exercise-5/pipeline.py:548-563` docstring | `patternFiles.filter(flagged) → notFlagged → push Pattern flagged in [] but approved in []` |
+| `find_duplicate_patterns(codebase) -> dict[pattern, files]` | `Exercise-5/pipeline.py:108-121` | Scans `.forEach` + SQL injection via regex → `forEach_files = [n for n, c if ".forEach" in c]` |
+| forEach File_03 vs File_11 artefact | `Exercise-5/pipeline.py:591-599` | `foreach_in_codebase = [.forEach...], flagged_single vs not_flagged → Pattern flagged in [File_02, File_03] but approved in [File_11, File_14]` |
+| SQL injection missed late | `Exercise-5/pipeline.py:602-609` | `sql_flagged vs sql_missed → flagged in [File_04] but missed in [File_10/11/12/13/14]` |
+| Multi-pass resolves | `Exercise-5/pipeline.py:611-614` + `run_demo: deep` | `multi_flagged 4 vs single 2` — consistent evaluation |
+| Runner step 6 verification | `Exercise-5/pipeline.py:555-580` in `run_demo` | Prints `Single-pass contradictions (3)` + `forEach flagged: single vs multi` |
+
+### 5g) Runner — 6-step mocked demo + live loop
+
+| Concept | Pointer | Note |
+|---|---|---|
+| `run_demo(dir_path, use_live)` | `Exercise-5/pipeline.py:618-727` | `load → single → perFile → cross → compare → contradictions`, 6 PASS checks |
+| 6 PASS checks | `Exercise-5/pipeline.py:687-698` | `10+ files`, `dilution early vs late >=2`, `structured + all >=2`, `cross >=3`, `multi sd < single sd`, `contradictions >=1` |
+| Overall verdict + artifact | `Exercise-5/pipeline.py:700-707` + `712-718` | `Overall: ✓ ALL PASS`, `comparison_output.json` written |
+| Live `client.messages.create` loop | `Exercise-5/pipeline.py:643-655` (`use_live` branch in each step) | `model="claude-haiku-4-5-20251001"` (or sonnet when live), `max_tokens` per step |
+| CLI `argparse` | `Exercise-5/pipeline.py:724-728` | `--live`, `--dir DIR_PATH`, `--model claude-haiku-4-5-20251001` |
+
+**Data flow:**
+```
+pipeline.py:56  load_codebase(sorted .ts/.js, 10+ threshold, find_duplicate_patterns:108)
+pipeline.py:123 MOCKED_SINGLE_PASS_ISSUES (early 3-4 detailed, late 0-1 superficial, forEach only early)
+pipeline.py:149 single_pass_review(concatenate allCode → ONE prompt, mocked dilution)
+pipeline.py:217 MOCKED_PER_FILE_ISSUES (3-4 each, consistent, File_11 forEach now flagged)
+pipeline.py:261 per_file_review(ONE prompt per file → FileReview{bugCount, issues[]})
+pipeline.py:96  extract_import_graph(import regex) → dict[File, imports]
+pipeline.py:344 MOCKED_CROSS_FILE_ISSUES (6: forEach inconsistency, .value vs .data, silent vs throw, param order, db hotspot, null propagation)
+pipeline.py:371 cross_file_pass(summary + import graph → CrossFileIssue[])
+pipeline.py:443 compare_results(per-file table, total +72%, sd 0.26 vs 1.08, drop-off 2.2 → -0.2)
+pipeline.py:108 find_duplicate_patterns(.forEach + SQLi scan)
+pipeline.py:543 find_contradictions(flagged vs approved → 3 artefacts, forEach File_03 vs File_11)
+pipeline.py:618 run_demo(6 PASS checks → comparison_output.json)
+```
+
+---
+
+## 6) Cross-Exercise — Supplements & Verification
 
 | Artifact | Pointer | Use |
 |---|---|---|
@@ -371,7 +470,27 @@ README.md:129 Rule: If requirement demands 100% (compliance/financial/schema), h
 
 ---
 
-## 6) Run & Verify — All exercises
+## 6) Cross-Exercise — Supplements & Verification (renumbered from old §5)
+
+| Artifact | Pointer | Use |
+|---|---|---|
+| `WORKFLOW_ENFORCEMENT.md` | `WORKFLOW_ENFORCEMENT.md:1-1194` | narrative + code excerpts §1-11 (now §11 task decomposition: fixed vs dynamic + attention dilution) |
+| `CODE_MAPPING_POINTER.md` | `CODE_MAPPING_POINTER.md:1-334` | Exercise-3 exhaustive hook tables 6b-6i |
+| `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md` | `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md:1-6` | 6 PostToolUse patterns + isolation + mandatory/optional params |
+| `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md` | `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md:1-7` | 6 SubagentStop QA gates |
+| `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` | `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md:1-5` | 6 scoped least-privilege patterns + RBAC matrix |
+| `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` | `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md:1-5` | 6 FDE Stop→SubagentStop declarative gates + chaining |
+| `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` | `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md:1-6` | 6 unified `ClaudeCodeOptions(hooks={...})` holistic lifecycles |
+| `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:1-11` | **NEW** — Fixed sequential pipelines vs dynamic adaptive + attention dilution multi-pass fix + 14-file example + 4 exam traps + practice scenario D + §11 verbatim line-by-line breakdown |
+| `Exercise-3/FDE_PERSPECTIVE.md` | `Exercise-3/FDE_PERSPECTIVE.md:1-7` | 7 hook categories as enterprise integration points |
+| `Exercise-5/pipeline.py` | `Exercise-5/pipeline.py:1-728` | **NEW** — 6-step multi-pass pipeline: load 14 files (10+), single-pass diluted, per-file local, cross-file integration, compare (std dev), contradictions (forEach) |
+| `Exercise-5/sample_codebase/` | `Exercise-5/sample_codebase/File_01.ts:1`–`File_14.ts:1` | 14 .ts files with repeated `forEach`/`SQLi`/null patterns + import chains |
+| `Exercise-4/DETAILED_REPORT_2000.md` | `Exercise-4/DETAILED_REPORT_2000.md` | 2000-word exam report |
+| `Exercise-4/TEST_DATA_FULL.md` | `Exercise-4/TEST_DATA_FULL.md` | full hook execution logs |
+
+---
+
+## 7) Run & Verify — All exercises
 
 | Command | File:Line | Expected |
 |---|---|---|
@@ -379,7 +498,8 @@ README.md:129 Rule: If requirement demands 100% (compliance/financial/schema), h
 | `cd Exercise-2 && python coordinator.py` | `Exercise-2/coordinator.py:356-360` | 4 claims PASS attribution + parallel 0.40s vs 0.70s |
 | `cd Exercise-3 && python agent.py` | `Exercise-3/agent.py:281-310` `run_demo()` | 3 PASS: gate blocks bypass, handoff 5 fields, multi-concern 3/3 |
 | `cd Exercise-4 && python agent.py` | `Exercise-4/agent.py:380-407` `run_demo()` | 7 PASS: chaos + normalisation + consistent + threshold + AML + combined + framework |
-| `cd Exercise-1 && python agent_loop.py --live` / `Exercise-2/coordinator.py --live` / `Exercise-3/agent.py --live` / `Exercise-4/agent.py --live` | `...:run_live_loop` | real `ANTHROPIC_API_KEY` → gate/normalisation enforced with model (see `WORKFLOW_ENFORCEMENT.md:6` live diagrams) |
+| `cd Exercise-5 && python pipeline.py` | `Exercise-5/pipeline.py:618-727` `run_demo()` | 6 PASS: 10+ files ✓, dilution early 3.0 vs late 0.8, per-file sd 0.26, cross 6 issues, contradictions ≥1 (forEach) |
+| `cd Exercise-1 && python agent_loop.py --live` / `Exercise-2/coordinator.py --live` / `Exercise-3/agent.py --live` / `Exercise-4/agent.py --live` / `Exercise-5/pipeline.py --live` | `...:run_live_loop` / `pipeline.py:190-318` | real `ANTHROPIC_API_KEY` → gate/normalisation + multi-pass enforced with model (see `WORKFLOW_ENFORCEMENT.md:6,11` live diagrams) |
 
 **Quick open in VS Code:**
 ```bash
@@ -410,6 +530,16 @@ code Exercise-4/hooks.py:183        # PreToolUse threshold+AML gates
 code Exercise-4/gate.py:23          # SessionState AML
 code Exercise-4/agent.py:92         # Step 1 chaos test
 code Exercise-4/agent.py:42         # dispatch Pre→impl→Post
+
+# Exercise-5 — multi-pass code review (attention dilution)
+code Exercise-5/pipeline.py:56      # Step 1 load_codebase (10+ files, 14)
+code Exercise-5/pipeline.py:149     # Step 2 single_pass_review (diluted baseline)
+code Exercise-5/pipeline.py:261     # Step 3 per_file_review (consistent structured)
+code Exercise-5/pipeline.py:371     # Step 4 cross_file_pass (integration)
+code Exercise-5/pipeline.py:443     # Step 5 compare_results (std dev + drop-off)
+code Exercise-5/pipeline.py:543     # Step 6 find_contradictions (forEach artefact)
+code Exercise-5/sample_codebase/File_03.ts:1  # forEach flagged
+code Exercise-5/sample_codebase/File_11.ts:1  # forEach identical but approved (contradiction)
 ```
 
 ---
@@ -451,6 +581,9 @@ Exercise-1/agent_loop.py                 ← TOOLS + calculator/web_search + loo
 Exercise-2/models.py                     ← Finding / SynthesisReport / FINDING_JSON_SCHEMA / verify_attribution()
 Exercise-2/agents.py                     ← WEB_SEARCH_AGENT, DOCUMENT_ANALYSIS_AGENT, SYNTHESIS_AGENT, AGENT_REGISTRY
 Exercise-2/coordinator.py                ← allowedTools gate + parallel asyncio.gather + synthesis + verification
+Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md ← fixed vs dynamic + attention dilution multi-pass + 14-file example + line-by-line
+Exercise-5/pipeline.py                   ← 6-step multi-pass pipeline: load 14 files + single diluted + per-file local + cross-file integration + compare (std dev) + contradictions (forEach)
+Exercise-5/sample_codebase/              ← 14 .ts files (File_01.ts–File_14.ts) with repeated forEach/SQLi/null patterns + import chains
 Exercise-3/tools.py                      ← TOOLS + mock DB + _process_refund_impl
 Exercise-3/gate.py                       ← SessionState + gates + ENFORCEMENT_SPECTRUM (92% vs 100%)
 Exercise-3/handoff.py                    ← HandoffSummary (5 fields) + examples
