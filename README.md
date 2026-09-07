@@ -6,6 +6,9 @@
 | [Exercise-2](Exercise-2/) | Subagent Invocation and Context Passing — Structured Metadata | 50 min |
 | [Exercise-3](Exercise-3/) | Workflow Enforcement and Handoff — Prerequisite Gate for Financial Operations | 60 min |
 | [Exercise-4](Exercise-4/) | Agent SDK Hooks for Normalisation and Policy Enforcement | 60 min |
+| [Task Decomposition](Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md) | Task Decomposition Strategies — Fixed Sequential Pipelines vs Dynamic Adaptive + Attention Dilution | — |
+
+> **New:** Task Decomposition Strategies — see `WORKFLOW_ENFORCEMENT.md:11` + `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` + `CODE_MAP.md:5A`. Two patterns (fixed pipeline / prompt chaining vs dynamic adaptive) and the attention dilution multi-pass fix (per-file local + cross-file integration). Practice scenario answer **D** (A is partial — batching without integration misses cross-file). Exam traps: larger context window ≠ fix, stronger prompt ≠ fix, single-pass ≠ multi-pass.
 
 ## Exercise 1 — Multi-Tool Agent Loop (45 min exercise) — demonstrates the agentic loop lifecycle with Claude Messages API.
 
@@ -101,6 +104,7 @@ Prerequisite Gate for Financial Operations — demonstrates deterministic enforc
 - `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` — 6 FDE declarative `Stop→SubagentStop` auto-conversion patterns (SAP/Coupa $10k, legal redline AST, CRM audit, pytest/ruff, sandbox teardown/SOC2, schema provenance) + chained YAML + decentralization principle
 - `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` — **NEW** — Unified `ClaudeCodeOptions(hooks={...})` production deployment contract: 6 holistic lifecycle use cases (ERP $500 spend + PO gate, GDPR/HIPAA + EU residency, SLA/CSAT, OTel APM, context+provenance, sandbox+regression+teardown) + error rollback pattern
 - `Exercise-3/FDE_PERSPECTIVE.md` — Forward Deployed Engineer deployment view: 7 hook categories as enterprise integration points (cost gating, HIPAA/context, OTel/tenant, QA, scoped RBAC, **Stop→SubagentStop auto-conversion** §6, **unified config contract** §7 production deployment) + end-to-end patterns
+- `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` — **NEW** — Task decomposition strategies: fixed sequential pipelines (prompt chaining) vs dynamic adaptive decomposition + attention dilution failure mode — multi-pass architecture (per-file local + cross-file integration) + 14-file code review example + 4 exam traps + practice scenario (D correct, A partial — batching without integration) + concept checks + build coach SDK wiring
 
 **Run**
 ```bash

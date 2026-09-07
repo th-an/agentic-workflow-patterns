@@ -1012,6 +1012,170 @@ As implemented in `Exercise-1/agent_loop.py:79-84`:
 
 ---
 
+## 11. Task Decomposition Strategies — Fixed Pipelines vs Dynamic Adaptive + Attention Dilution
+
+> **Exam focus:** Two patterns + selection rule + one failure mode. Companion deep dive: `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md`.
+> **Rule:** Match pattern to task characteristics, not sophistication. Attention dilution is architectural — fix is multi-pass, not model/prompt/context-window.
+
+### 11.1 Fixed Sequential Pipelines (Prompt Chaining)
+
+**Definition:** Predetermined steps that execute **in order**. Output of Step N is input to Step N+1. Sequence does **not** change based on intermediate results.
+
+```
+User input → [Step 1: local analysis] → [Step 2: integration] → [Step 3: compile] → Output
+              (predetermined)            (predetermined)         (predetermined)
+```
+
+**Example — Code review pipeline (`Exercise-3/agent.py:194-241`):**
+
+1. For each file, run a local analysis pass (style, bugs, complexity).
+2. After all local passes, run a cross-file integration pass (data flow, API consistency, import chains).
+3. Compile results into a unified review report.
+
+This is **fixed** because steps are known before execution — `Exercise-1/agent_loop.py:79-110` `TOOLS` + `stop_reason` loop and `Exercise-3/agent.py:194-201` `concerns = [return, billing_dispute, account_update]` + `asyncio.gather` + `handoff.py:64-81` `compile_handoff` follow the same predetermined sequence.
+
+**Best for:** Predictable, structured tasks where steps are known in advance — code reviews, document processing, data extraction pipelines, compliance checks. `Exercise-4/hooks.py:118-175` PostToolUse normalisation (epoch/ISO/DD/MM/YYYY → ISO) is a fixed extraction pipeline.
+
+**Advantages:** Consistent and reliable (same input → same path), easy to debug (know which step produced which output), easy to monitor (log each step).
+
+**Limitations:** **Cannot adapt** to unexpected findings. If Step 2 discovers something that should change Step 3, the pipeline can't adjust — steps are fixed regardless of what turns up.
+
+### 11.2 Dynamic Adaptive Decomposition
+
+**Definition:** Agent starts with high-level goal, performs initial investigation, generates a plan based on findings. As it executes, discovery **changes remaining steps** — plan evolves.
+
+```
+Goal → [Investigate] → [Plan based on findings] → [Execute → discover → reprioritise] → [Adapt ...]
+```
+
+**Example — Adding tests to a legacy codebase:**
+
+1. Map the codebase structure (directories, modules, dependencies).
+2. Identify high-impact areas (most-used modules, most bugs, untested critical paths).
+3. Create a prioritised test plan based on the mapping.
+4. Start writing tests. Discover that Module A depends on Module B, which has no tests.
+5. Reprioritise: test Module B first so Module A's tests can rely on it.
+6. Continue adapting as new dependencies and issues emerge.
+
+Step 5 wouldn't exist in a fixed pipeline — discovery forced it.
+
+**Best for:** Open-ended investigation where full scope is **not known at start** — legacy system exploration, security audits, research projects, debugging unfamiliar codebases. `Exercise-2/coordinator.py:62-80` coordinator that builds plan after mapping findings → reprioritises; `Exercise-3/agent.py:72-136` adaptive recovery after gate block.
+
+**Advantages:** Adapts to problem — discovers and responds to unexpected complexity; more thorough for open-ended tasks (doesn't force-fit predetermined plan).
+
+**Limitations:** Less predictable — execution time varies with discovery; harder to estimate completion/resource usage; more difficult to debug.
+
+### 11.3 Selecting the Right Pattern (Exam Framework)
+
+| Task Characteristics | Pattern | Reasoning |
+|----------------------|---------|-----------|
+| Steps known in advance, structured input | **Fixed pipeline** | Consistency and reliability outweigh adaptability |
+| Open-ended, unknown scope | **Dynamic decomposition** | Adaptability is essential when problem is not fully defined |
+| Multi-file code review | **Fixed pipeline** | Per-file analysis + cross-file integration is predictable |
+| Legacy codebase exploration | **Dynamic decomposition** | Dependencies and issues emerge during investigation |
+| Document extraction | **Fixed pipeline** | Fields and format are predetermined |
+| Debugging an unfamiliar system | **Dynamic decomposition** | Root cause is unknown; investigation must adapt |
+
+> **Exam trap:** Presenting a fixed pipeline for an open-ended investigation (or dynamic for a structured extraction) — match to characteristics, not sophistication. If question names `code review / document processing / data extraction / compliance check` → fixed. If `legacy exploration / security audit / research / unfamiliar codebase` → dynamic.
+
+### 11.4 The Attention Dilution Problem — Architectural Failure Mode
+
+**Definition:** Specific failure mode when agent processes **too many items in a single pass** → **inconsistent depth** — thorough for some items, misses obvious issues in others. *Not a model capability problem.*
+
+**Telltale symptoms:**
+
+- Detailed feedback for first few files, increasingly shallow for later files.
+- Pattern flagged as problematic in one file while identical code is approved in another (inconsistent evaluation).
+- Obvious bugs missed in some files while minor style issues are caught in others.
+
+**Why it happens:** Model allocates attention across all items in context. With too many items, attention per item decreases — early items get disproportionate attention, later items get skimmed. `WORKFLOW_ENFORCEMENT.md:8.3` shared ceiling + `POSTTOOLUSE_SUPPLEMENT.md:4.3` stateless isolation explain why budget doesn't auto-balance.
+
+**The fix: Multi-pass architecture** (two layers):
+
+1. **Per-item local analysis passes:** Analyse each file individually in its own pass — **full attention budget focused on a single item**.
+2. **Cross-item integration pass:** After all local passes, run a **separate pass** across all items for cross-cutting concerns (data flow, inconsistent pattern usage, cross-file dependencies).
+
+```
+BAD  (single pass):  [File1..File14 in one prompt] → skim late files
+
+GOOD (multi-pass):   [File1 alone] → dedicated pass  ┐
+                     [File2 alone] → dedicated pass  │
+                     ...                              ├─ local passes (consistent depth)
+                     [File14 alone]→ dedicated pass  ┘
+                     [Integration: cross-file data flow + pattern consistency]
+```
+
+- Per-item passes catch **local issues consistently** (each gets dedicated attention) — null pointer / SQLi in Files 10–14 would be caught.
+- Integration pass catches **cross-item issues** (focus on relationships) — inconsistent `forEach` evaluation across files.
+
+**Practical example: 14-file code review (`Exercise-3/agent.py:211-223` local-per-concern + `handoff.py:109-148` integration analogue):**
+
+- *Single-pass results:* Files 1–5 detailed with line references, bug IDs, suggestions; Files 6–9 moderate; Files 10–14 superficial — **misses null pointer bugs and SQL injection vulnerabilities**; `forEach` flagged inefficient in File 3 while identical code in File 11 gets no comment.
+- *Multi-pass results:* 14 per-file passes (each file gets dedicated pass) + cross-file integration pass → catches bugs in Files 10–14 **and** identifies inconsistent `forEach` (integration specifically checks cross-file pattern consistency).
+
+The fix is **not** a better model, larger context window, or more detailed prompt — it is **structural**.
+
+### 11.5 Exam Traps — Attention Dilution
+
+| Distractor (Wrong) | Why It Fails | Correct |
+|---------------------|-------------|---------|
+| **Upgrade to larger context window** | Architectural, not size — more tokens still dilutes attention per item. See `WORKFLOW_ENFORCEMENT.md:8.3` shared ceiling. | Multi-pass |
+| **Stronger system prompt emphasising equal thoroughness** | Better prompts improve average quality but don't solve allocation. | Multi-pass (structural) |
+| **Single-pass with better prompts as equivalent to multi-pass** | Cannot guarantee dedicated attention per item regardless of prompt quality. | Multi-pass |
+| **Batch into groups (e.g., 5 per batch) without integration pass** | Reduces dilution within batch but **misses cross-batch data flow / pattern consistency**. | Batching **plus** dedicated cross-file integration pass — `handoff.py:143-147` `concerns[]` + `agent.py:249-258` |
+| Fixed pipeline for open-ended task / dynamic for structured task | Wrong adaptability trade-off — see §11.3 selection table. | Match to characteristics |
+
+> **Memory rule:** If stem says "first few detailed, later shallow" or "same pattern flagged in File X, approved in File Y" → **attention dilution → multi-pass (per-item + integration)**. Not model, not context window, not prompt.
+
+### 11.6 Practice Scenario — 14-File Review
+
+**Question:** A code review agent processes 14 files and produces detailed feedback for the first 5 files but misses obvious bugs in files 10–14. It also flags a `forEach` loop as inefficient in one file while approving identical code in another. What is the root cause and the most appropriate solution?
+
+| Option | Text | Verdict |
+|--------|------|---------|
+| **A** | Reduce the number of files per review to 5 and process in sequential batches of 5 files each | **Partial / Incomplete** — reduces dilution within batches but without cross-file integration pass, data flow + pattern inconsistencies across batches go undetected. Near-miss distractor. |
+| **B** | The model context window is too small — upgrade to a model with a larger context window | **Wrong** — attention dilution is architectural, not context-size/model-capability. Larger window still dilutes when 14 files in one pass. |
+| **C** | Add a stronger system prompt emphasising equal thoroughness | **Wrong** — better prompts improve average but don't solve fundamental allocation. |
+| **D** | **Split the review into per-file local analysis passes plus a separate cross-file integration pass to avoid attention dilution** | **Correct** — each file gets dedicated attention (catches bugs in 10–14); integration pass catches inconsistent `forEach` and cross-file data flow. Structural fix. |
+
+**Answer: D** — `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:7` full breakdown: **A** is the batched near-miss that misses cross-file consistency; **B/C** are classic `gate.py:171-184` prompt/model probabilistic-vs-structural traps.
+
+For concept checks and SDK wiring (`AgentDefinition` per file + integration `AgentRequest`), see `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:8-9` (`Exercise-2/coordinator.py:189-224` `asyncio.gather` + `Exercise-3/agent.py:211-223`).
+
+### 11.7 Pointers
+
+| Concept | Pointer |
+|---------|---------|
+| Fixed pipeline (prompt chaining) | `Exercise-1/agent_loop.py:77-110` · `Exercise-3/agent.py:194-241` + `handoff.py:64-81` |
+| Dynamic adaptive | `Exercise-2/coordinator.py:62-80` · `Exercise-3/agent.py:72-136` adaptive recovery |
+| Selection framework | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:4` + this §11.3 table |
+| Attention dilution + multi-pass fix | `Exercise-2/coordinator.py:189-224` · `Exercise-3/agent.py:211-223` + `handoff.py:109-148` |
+| 14-file example + exam traps | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:5-7` |
+| Practice scenario (D correct, A partial) | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:7` + this §11.6 |
+| Supplement deep dive | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` (canonical, now §11 verbatim line-by-line) |
+
+---
+
+## 12. Decision Checklist (for the exam and for code review) — extended with Task Decomposition (§11)
+
+**Workflow enforcement (§2–§9):**
+
+- [ ] Financial / security / compliance operation? → **must** have programmatic gate (`PreToolUse` / code-level `if not verified: block`). Prompt-only is wrong.
+- [ ] `process_refund` (or equivalent) checks `session.is_verified()` and `customer_id` match via **both** `PreToolUse` hook and `gated_*` wrapper (defense in depth)?
+- [ ] Bypass test exists proving 8% → 0% (model tries skip, gate blocks, recovery requires `get_customer`)?
+- [ ] Handoff has all 5 fields validated by `is_complete()`, self-contained (human needs no transcript), no placeholders?
+- [ ] Multi-concern: decompose → `asyncio.gather` / parallel `Task` with shared verified context → unified handoff mentioning each concern by specific ID/amount?
+- [ ] Hooks wired correctly: `PreToolUse` for blocking (including `Agent` spawning), `PostToolUse(Agent)` with `updatedToolOutput` for transform, `SubagentStart` observational only, `SubagentStop` with `decision:block` for completion gating, subagent-scoped hooks where per-agent policy needed?
+
+**Task decomposition (§11):**
+
+- [ ] Pattern matched to task? Code review / document extraction / compliance check → fixed sequential pipeline; legacy exploration / security audit / unfamiliar debugging → dynamic adaptive.
+- [ ] Multi-item review (e.g., 14 files) uses **multi-pass architecture**? Per-file local analysis passes (dedicated attention) + separate cross-file integration pass (data flow + pattern consistency).
+- [ ] Attention dilution traps rejected? Not model upgrade, not larger context window, not stronger prompt, not batching without integration — `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:6`.
+- [ ] Practice scenario recognized? Detailed early + shallow late + inconsistent pattern flag → **D: per-file + integration**, A is partial (batching without integration misses cross-file) — §11.6.
+
+---
+
 ## Appendix — File Index
 
 *   `Exercise-3/tools.py` — 3 tool JSON Schemas + mock DB + `_process_refund_impl`
@@ -1026,4 +1190,5 @@ As implemented in `Exercise-1/agent_loop.py:79-84`:
 *   `Exercise-3/FDE_PERSPECTIVE.md` — Forward Deployed Engineer deployment view: 7 hook categories as enterprise integration points (PreToolUse cost gating, PostToolUse HIPAA/context, SubagentStart OTel/tenant, SubagentStop QA, scoped RBAC, Stop→SubagentStop auto-conversion §6, **unified config contract §7**) with end-to-end patterns and pointers
 *   `Exercise-3/agent.py` — `dispatch_tool`, 3 mocked tests + live Messages API loop
 *   `Exercise-3/handoff_output.json` — generated unified handoff artifact
-*   `CODE_MAPPING_POINTER.md` — quick-lookup table from concept to exact file:line (this document's companion — now §6b/6d/6e/6f/6g/6h/6i expanded)
+*   `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` — **NEW** — Task decomposition: fixed sequential pipelines (prompt chaining) vs dynamic adaptive + attention dilution multi-pass fix (per-file + cross-file integration) + 14-file example + 4 exam traps + practice scenario (D correct, A partial) — supplement to §11 — companion deep dive
+*   `CODE_MAPPING_POINTER.md` — quick-lookup table from concept to exact file:line (this document's companion — now §6b/6d/6e/6f/6g/6h/6i + §11 task decomposition expanded)

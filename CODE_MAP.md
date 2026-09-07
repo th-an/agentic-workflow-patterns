@@ -357,13 +357,14 @@ README.md:129 Rule: If requirement demands 100% (compliance/financial/schema), h
 
 | Artifact | Pointer | Use |
 |---|---|---|
-| `WORKFLOW_ENFORCEMENT.md` | `WORKFLOW_ENFORCEMENT.md:1-657+` | narrative + code excerpts §1-9 |
+| `WORKFLOW_ENFORCEMENT.md` | `WORKFLOW_ENFORCEMENT.md:1-1184` | narrative + code excerpts §1-11 (now §11 task decomposition: fixed vs dynamic + attention dilution) |
 | `CODE_MAPPING_POINTER.md` | `CODE_MAPPING_POINTER.md:1-334` | Exercise-3 exhaustive hook tables 6b-6i |
 | `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md` | `Exercise-3/POSTTOOLUSE_SUPPLEMENT.md:1-6` | 6 PostToolUse patterns + isolation + mandatory/optional params |
 | `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md` | `Exercise-3/SUBAGENTSTOP_SUPPLEMENT.md:1-7` | 6 SubagentStop QA gates |
 | `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md` | `Exercise-3/SUBAGENT_SCOPED_SUPPLEMENT.md:1-5` | 6 scoped least-privilege patterns + RBAC matrix |
 | `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md` | `Exercise-3/AUTOCONVERSION_SUPPLEMENT.md:1-5` | 6 FDE Stop→SubagentStop declarative gates + chaining |
 | `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md` | `Exercise-3/UNIFIED_CONFIG_SUPPLEMENT.md:1-6` | 6 unified `ClaudeCodeOptions(hooks={...})` holistic lifecycles |
+| `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:1-11` | **NEW** — Fixed sequential pipelines (prompt chaining) vs dynamic adaptive decomposition + attention dilution multi-pass fix (per-file + integration) + 14-file example + 4 exam traps + practice scenario (D correct) + §11 complete line-by-line breakdown (verbatim source) |
 | `Exercise-3/FDE_PERSPECTIVE.md` | `Exercise-3/FDE_PERSPECTIVE.md:1-7` | 7 hook categories as enterprise integration points |
 | `Exercise-4/DETAILED_REPORT_2000.md` | `Exercise-4/DETAILED_REPORT_2000.md` | 2000-word exam report |
 | `Exercise-4/TEST_DATA_FULL.md` | `Exercise-4/TEST_DATA_FULL.md` | full hook execution logs |
@@ -413,11 +414,38 @@ code Exercise-4/agent.py:42         # dispatch Pre→impl→Post
 
 ---
 
+## 5A) Task Decomposition — Fixed vs Dynamic + Attention Dilution (Exam Supplement)
+
+> **New:** Task decomposition strategies are an exam-tested agentic pattern separate from hooks. See `WORKFLOW_ENFORCEMENT.md:11` summary + `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md` deep dive.
+
+| Concept | Pointer | Note |
+|---------|---------|------|
+| Fixed sequential pipeline (prompt chaining) — predictable, structured | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:2` + `WORKFLOW_ENFORCEMENT.md:11.1` | Predetermined steps, output N → input N+1, never adapts. Best for code review, document processing, extraction, compliance. **Advantages:** consistent/reliable, easy to debug/monitor. **Limits:** cannot adapt to unexpected findings. |
+| Code review pipeline example (fixed) | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:2` · `Exercise-3/agent.py:194-223` + `handoff.py:109-148` · `Exercise-1/agent_loop.py:79-110` | Per-file local → cross-file integration → compile report. Each step takes previous output; sequence fixed. |
+| Dynamic adaptive decomposition — open-ended, unknown scope | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:3` + `WORKFLOW_ENFORCEMENT.md:11.2` | Starts with goal → investigate → plan evolves with discovery. Best for legacy exploration, security audits, research, unfamiliar debugging. **Advantages:** adapts to complexity. **Limits:** less predictable, harder to estimate/debug. |
+| Legacy test-writing example (dynamic) | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:3` · `Exercise-2/coordinator.py:62-80` + `Exercise-3/agent.py:72-136` | Map → prioritise → execute → discover Module A depends on Module B → reprioritise (would not exist in fixed). |
+| Selection framework: task → pattern | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:4` + `WORKFLOW_ENFORCEMENT.md:11.3` | Code review → fixed; legacy exploration → dynamic; document extraction → fixed; unfamiliar debugging → dynamic |
+| Attention dilution — definition + symptoms | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:5` + `WORKFLOW_ENFORCEMENT.md:11.4` | Processing too many items in single pass → inconsistent depth (early detailed, later shallow; same pattern flagged in one, approved in another; obvious bugs missed). |
+| Attention dilution — why it happens | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:5` · `WORKFLOW_ENFORCEMENT.md:8.3` · `POSTTOOLUSE_SUPPLEMENT.md:4.3` | Attention budget / N — early items get disproportionate attention, later skimmed. Architectural, not model/context-window. |
+| Multi-pass fix: per-item + cross-item integration | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:5` + `WORKFLOW_ENFORCEMENT.md:11.4` · `Exercise-2/coordinator.py:189-224` · `Exercise-3/agent.py:211-223` + `handoff.py:109-148` | Per-item local passes (full budget per file → consistent depth) + cross-file integration pass (data flow + pattern consistency). Not model/window/prompt. |
+| 14-file code review — single-pass failure | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:5` | Files 1-5 detailed, 6-9 moderate, 10-14 superficial (misses null pointer + SQLi); forEach flagged in File 3, identical in File 11 approved — attention dilution |
+| 14-file — multi-pass correct | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:5` + `WORKFLOW_ENFORCEMENT.md:11.4` | 14 per-file passes + integration pass → catches bugs in 10-14 and inconsistent forEach. Structural fix, not model/prompt/window. |
+| Exam trap: larger context window ≠ fix | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:6` + `WORKFLOW_ENFORCEMENT.md:11.5` | Larger window holds more tokens but still dilutes attention per item — `WORKFLOW_ENFORCEMENT.md:8.3` shared ceiling |
+| Exam trap: stronger prompt ≠ fix | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:6` + `WORKFLOW_ENFORCEMENT.md:11.5` · `Exercise-3/gate.py:171-184` `ENFORCEMENT_SPECTRUM` | Better prompts improve average but don't solve allocation — probabilistic vs structural |
+| Exam trap: single-pass better prompts ≡ multi-pass | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:6` + `WORKFLOW_ENFORCEMENT.md:11.5` | Cannot guarantee dedicated attention per item regardless of prompt quality |
+| Exam trap: batching (5 per batch) without integration | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:6` + `WORKFLOW_ENFORCEMENT.md:11.5` · `handoff.py:143-147` + `agent.py:249-258` | Reduces within-batch dilution but misses cross-batch data flow + pattern consistency |
+| Exam trap: fixed pipeline for open-ended (and vice versa) | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:4,6` + `WORKFLOW_ENFORCEMENT.md:11.3/11.5` | Match to characteristics, not sophistication |
+| Practice scenario (14 files, forEach) — D correct | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:7` + `WORKFLOW_ENFORCEMENT.md:11.6` | A partial (batching without integration misses cross-file), B/C wrong (window/prompt architectural), D per-file + integration structural |
+| Concept checks (5 Q&A) | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:8` | Extraction → fixed, legacy audit → dynamic, 20 docs shallow late → dilution, etc. |
+| Build coach — SDK wiring (local + integration agents) | `Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md:9` · `Exercise-2/coordinator.py:189-224` + `agents.py:26-80` | `local_agents dict per file` + `integration_agent` + `ClaudeCodeOptions(agents={...})` |
+
+---
+
 ## Artifact Graph
 
 ```
-WORKFLOW_ENFORCEMENT.md                  ← narrative + code excerpts §1-9 (now §6.7 unified contract)
-CODE_MAP.md                              ← this file — all-exercises step→file:line (1 global table + 4 exercises)
+WORKFLOW_ENFORCEMENT.md                  ← narrative + code excerpts §1-11 (now §11 task decomposition fixed vs dynamic + attention dilution)
+CODE_MAP.md                              ← this file — all-exercises step→file:line (1 global table + 4 exercises + §5A decomposition)
 CODE_MAPPING_POINTER.md                  ← Exercise-3 exhaustive hook tables 6b-6i (kept, companion)
 Exercise-1/agent_loop.py                 ← TOOLS + calculator/web_search + loop (stop_reason + tool_result + end_turn) + MAX_ITERATIONS
 Exercise-2/models.py                     ← Finding / SynthesisReport / FINDING_JSON_SCHEMA / verify_attribution()
@@ -427,6 +455,7 @@ Exercise-3/tools.py                      ← TOOLS + mock DB + _process_refund_i
 Exercise-3/gate.py                       ← SessionState + gates + ENFORCEMENT_SPECTRUM (92% vs 100%)
 Exercise-3/handoff.py                    ← HandoffSummary (5 fields) + examples
 Exercise-3/hooks.py                      ← all hook handlers + UNIFIED_HOOKS_CONFIG + FDE Declarative Frontmatters
+Exercise-3/TASK_DECOMPOSITION_SUPPLEMENT.md ← **NEW** — fixed sequential pipelines (prompt chaining) vs dynamic adaptive + attention dilution multi-pass (per-file + cross-file integration) + 14-file example + exam traps + practice scenario D
 Exercise-3/agent.py                      ← dispatch + 3 tests + live loop
 Exercise-4/tools.py                      ← 6 tools: tool_a (epoch+numeric) / tool_b (ISO+English) / tool_c (DD/MM/YYYY+single-char) + aml_check/transfer_funds/process_refund ← YOUR PROMPT
 Exercise-4/hooks.py                      ← PostToolUse (STATUS_MAP+DD_MM_YYYY_RE+updatedToolOutput) + PreToolUse (threshold $500+AML) + UNIFIED_HOOKS_CONFIG
